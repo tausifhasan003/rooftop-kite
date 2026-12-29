@@ -165,12 +165,17 @@ function outlined(color, width) {
 // the straight line that decides cuts.
 const sagOf = vy => 5 + 2 * clamp1(vy / MAX_V);
 
-function string(a, b, sag, color, width) {
+function bend(a, b, sag) { // control point of a string's curve
   const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
   const down = dx < 0 ? -1 : 1;
   const cx = (a.x + b.x) / 2 - down * dy / len * sag * 2;
   const cy = (a.y + b.y) / 2 + down * dx / len * sag * 2;
-  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+  return { x: cx, y: cy };
+}
+
+function string(a, b, sag, color, width) {
+  const c = bend(a, b, sag);
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(c.x, c.y, b.x, b.y);
   outlined(color, width);
 }
 
@@ -266,6 +271,44 @@ function drawRooftops() {
   }
 }
 
+// The flyer stands on a ledge in the bottom corner, hands on my string. Looks only.
+const HAND_Y = H - 28;
+function handOf(target, sag) {
+  const t = (H - HAND_Y) / Math.max(H - target.y, 120); // the floor keeps a fallen kite sane
+  const c = bend(ANCHOR, target, sag);
+  const at = k => (1 - t) ** 2 * ANCHOR[k] + 2 * t * (1 - t) * c[k] + t * t * target[k];
+  return { x: at('x'), y: at('y') };
+}
+
+function drawFlyer(hand) {
+  const x = hand.x - 15; // shuffles along with the string
+  const limb = (color, width, ...points) => {
+    ctx.beginPath(); ctx.moveTo(...points[0]);
+    for (const point of points.slice(1)) ctx.lineTo(...point);
+    outlined(color, width);
+  };
+  const blob = (color, path) => {
+    ctx.beginPath(); path(); ctx.fillStyle = color; ctx.fill();
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
+  };
+  // Ledge.
+  ctx.fillStyle = '#2b2940'; ctx.fillRect(0, H - 8, 72, 8);
+  ctx.fillStyle = '#e9cf8e'; ctx.fillRect(0, H - 8, 72, 2);
+
+  limb('#b9784f', 2.5, [x - 3, H - 14], [x - 4, H - 8]);
+  limb('#b9784f', 2.5, [x + 3, H - 14], [x + 5, H - 8]);
+  blob('#3f8f7a', () => { ctx.moveTo(x - 5, H - 27); ctx.lineTo(x + 5, H - 27); ctx.lineTo(x + 7, H - 13); ctx.lineTo(x - 7, H - 13); ctx.closePath(); }); // lungi
+  blob('#f4efe2', () => ctx.roundRect(x - 6, H - 43, 12, 17, 4)); // shirt
+  limb('#e0523f', 3, [x - 5, H - 42], [x + 2, H - 36], [x + 4, H - 28]); // red gamchha
+  blob('#b9784f', () => ctx.arc(x, H - 49, 6, 0, Math.PI * 2)); // head
+  blob(INK, () => ctx.arc(x - 1, H - 51, 6, Math.PI * 0.8, Math.PI * 1.95)); // hair
+  limb('#b9784f', 2.5, [x + 3, H - 39], [x + 7, H - 29], [hand.x, hand.y]);
+  // The natai, the reel the spare string is wound on.
+  limb('#d9a35c', 2, [hand.x - 9, hand.y + 11], [hand.x + 1, hand.y + 1]);
+  blob('#ff9f43', () => ctx.ellipse(hand.x - 5, hand.y + 7, 6, 3.5, -0.8, 0, Math.PI * 2));
+  blob('#b9784f', () => ctx.arc(hand.x, hand.y, 4.5, 0, Math.PI * 2)); // wide enough to show around the string
+}
+
 function text(s, y, size, color = '#fff') {
   ctx.fillStyle = color; ctx.textAlign = 'center';
   ctx.font = `bold ${size}px system-ui, sans-serif`;
@@ -286,6 +329,9 @@ function draw() {
   drawClouds();
   drawRooftops();
 
+  const cutLoose = state === 'over' && hit && !frozen;
+  drawFlyer(handOf(cutLoose ? hit : kite, cutLoose ? 4 : sagOf(kite.vy))); // drawn before every string
+
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1);
   for (const r of rivals) {
@@ -301,7 +347,6 @@ function draw() {
   const warning = atTop - (CEILING_GRACE - FLASH);
   const blink = up && held && kite.y <= TOP && warning >= 0 && atTop < CEILING_GRACE
     && Math.floor(warning / 0.07) % 2 === 0;
-  const cutLoose = state === 'over' && hit && !frozen;
   if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(kite); }
   else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
   const angle = cutLoose ? kite.spin || 0

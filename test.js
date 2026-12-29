@@ -364,6 +364,36 @@ const assert = require('assert');
     return strokes;
   }), [ink, '#4fc3f7'], 'strings have the edge');
 
+  // The flyer's hands stay on my string as drawn, sag included, and clear of the words above.
+  const grips = await page.evaluate(() => [70, 300, 500].flatMap(y => [3, 5, 7].map(sag => {
+    const target = { x: KITE_X, y }, hand = handOf(target, sag);
+    let drawn; const curve = ctx.quadraticCurveTo;
+    ctx.quadraticCurveTo = (...args) => { drawn = args; };
+    string(ANCHOR, target, sag, '#000', 1);
+    ctx.quadraticCurveTo = curve;
+    const [cx, cy, x, y2] = drawn;
+    let gap = Infinity;
+    for (let t = 0; t <= 1; t += 0.0005) {
+      const at = (a, c, b) => (1 - t) ** 2 * a + 2 * t * (1 - t) * c + t * t * b;
+      gap = Math.min(gap, Math.hypot(at(ANCHOR.x, cx, x) - hand.x, at(ANCHOR.y, cy, y2) - hand.y));
+    }
+    return { gap, x: hand.x, y: hand.y };
+  })));
+  for (const { gap, x, y } of grips) {
+    assert(gap < 0.5, `hand is ${gap.toFixed(1)} off the string`);
+    assert(x > 20 && x <= 70 && y > 600 && y < 625, `hand stays in the corner: ${x}, ${y}`);
+  }
+  assert(await page.evaluate(() => { const h = handOf({ x: KITE_X, y: 900 }, 5); return h.x > 20 && h.x <= 70 && h.y > 600; }), 'fallen kite');
+  assert.deepStrictEqual(await page.evaluate(() => {
+    reset();
+    const order = [], person = drawFlyer, kiteString = string;
+    drawFlyer = (...args) => { order.push('flyer'); person(...args); };
+    string = (...args) => { order.push('string'); kiteString(...args); };
+    draw();
+    drawFlyer = person; string = kiteString;
+    return order;
+  }), ['flyer', 'string'], 'drawn behind the string, so no crossing is ever hidden');
+
   // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
   const context = await browser.newContext({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: { width: 390, height: 844 } });
   const phone = await context.newPage();
