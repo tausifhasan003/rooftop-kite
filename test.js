@@ -212,7 +212,7 @@ const assert = require('assert');
   }), [], 'whole games through the ramp and cap have a way through');
 
   // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
-  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: { width: 390, height: 844 } });
   const phone = await context.newPage();
   phone.on('pageerror', e => errors.push(e.message));
   await phone.goto('file://' + __dirname + '/index.html');
@@ -228,6 +228,18 @@ const assert = require('assert');
   assert.deepStrictEqual(await phone.evaluate(() => [held, String(getSelection())]), [true, ''], 'touch hold');
   await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   assert.strictEqual(await phone.evaluate(() => held), false, 'touch release');
+
+  // Frame cost: resolution capped, nothing piling up over 3 minutes.
+  assert.strictEqual(await phone.evaluate(() => canvas.width), 780, 'canvas capped at 2x');
+  assert(await phone.evaluate(() => {
+    reset(); state = 'play'; let most = 0;
+    for (let i = 0; i < 180 * 120; i++) {
+      held = kite.y > 300; step();
+      if (state === 'over') { state = 'play'; hit = null; }
+      most = Math.max(most, rivals.length);
+    }
+    return most <= 7;
+  }), 'rivals do not pile up');
 
   assert.deepStrictEqual(errors, []);
   await browser.close();
