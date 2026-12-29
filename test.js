@@ -471,7 +471,8 @@ const assert = require('assert');
   const reactions = () => page.evaluate(() => {
     rest(); const still = flyerPose();
     state = 'play'; kite.y = 200; film(0.6); const ready = flyerPose();
-    score++; const hop = film(0.8).map(f => ({ up: still.nearLeg.foot.y - f.p.nearLeg.foot.y, fist: ready.far.hand.y - f.p.far.hand.y, holding: f.holding }));
+    score++; const hop = film(0.8).map(f => ({ up: still.nearLeg.foot.y - f.p.nearLeg.foot.y, fist: ready.far.hand.y - f.p.far.hand.y, holding: f.holding,
+      gap: Math.min(...[f.p.far.elbow, f.p.far.hand].map(q => Math.hypot(q.x - f.p.skull.x, q.y - f.p.skull.y))) }));
     state = 'over'; hit = { x: 100, y: 400 }; const slump = film(0.8).map(f => ({ down: f.p.skull.y - ready.skull.y, nod: f.p.nod, holding: f.holding }));
     reset(); state = 'play'; const back = film(0.6).at(-1).p.skull.y - ready.skull.y;
     rest(); state = 'over'; hit = null; const fall = film(0.5).map(f => f.p.skull.y - still.skull.y);
@@ -480,6 +481,8 @@ const assert = require('assert');
   const moving = await reactions();
   assert(Math.max(...moving.hop.map(f => f.up)) > 7, 'both feet leave the ledge on a cut');
   assert(Math.max(...moving.hop.map(f => f.fist)) > 25, 'throws an arm up');
+  const top = moving.hop.reduce((a, b) => b.fist > a.fist ? b : a);
+  assert(top.gap > 15, `raised arm clear of the head, elbow and all: ${top.gap.toFixed(1)}`);
   assert(moving.hop.slice(34).every(f => Math.abs(f.up) < 0.01), 'and lands within 0.6s');
   assert(moving.slump[2].down < moving.slump[24].down && moving.slump[24].down > 4 && moving.slump[24].nod > 0.3, 'slumps within 0.4s, not instantly');
   assert([...moving.hop, ...moving.slump].every(f => f.holding), 'never lets go of the string');
