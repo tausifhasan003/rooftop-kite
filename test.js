@@ -83,6 +83,40 @@ const assert = require('assert');
   await page.keyboard.press('Space');
   assert.deepStrictEqual(await page.evaluate(() => [state, kite.x, kite.y < ROOF]), ['play', 200, true], 'restart mid-flutter');
 
+  // Text drawn on screen right now.
+  const shown = () => page.evaluate(() => {
+    const said = [], fill = ctx.fillText;
+    ctx.fillText = t => said.push(String(t));
+    draw();
+    ctx.fillText = fill;
+    return said;
+  });
+  // One step into a rising rival's string.
+  const die = (hold, y, vy) => page.evaluate(([hold, y, vy]) => {
+    reset(); state = 'play'; spawnIn = 1e9; held = hold; kite.y = y; kite.vy = vy;
+    rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: false, cut: false });
+    step();
+  }, [hold, y, vy]);
+  const at = () => page.evaluate(() => [state, kite.x, kite.y, clock]);
+
+  await page.evaluate(() => reset());
+  assert((await shown()).includes('Hold to be rising when strings cross'), 'hint before the first run');
+
+  await die(true, 70, 0); // holding at the very top
+  assert((await shown()).includes("You weren't rising, rival was rising"), 'reason at the top');
+
+  // Cut while falling: frozen for half a second, reason shown, a press does not skip it.
+  await die(false, 300, 100);
+  const frozenAt = await at();
+  assert((await shown()).includes('You were falling, rival was rising'), 'reason');
+  await page.waitForTimeout(250);
+  await page.keyboard.press('Space');
+  assert.deepStrictEqual(await at(), frozenAt, 'frozen at the crossing');
+  await page.waitForTimeout(500);
+  assert(await page.evaluate(() => kite.spin > 0), 'animation resumes');
+  await page.keyboard.press('Space');
+  assert.strictEqual((await at())[0], 'play', 'restart after the freeze');
+
   // A cut kite spins away after the run ends.
   await page.evaluate(() => { reset(); state = 'over'; hit = { x: 100, y: 400 }; });
   await page.waitForTimeout(300);

@@ -21,12 +21,12 @@ const LIFT = 900, GRAVITY = 700, MAX_V = 220, TOP = 70, ROOF = 500;
 const ANCHOR = { x: 20, y: H }, KITE_X = 200, RIVAL_REEL = 160;
 
 let state, kite, rivals, score, spawnIn, hit;
-let held = false, clock = 0;
+let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
 
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.5; hit = null;
+  rivals = []; score = 0; spawnIn = 0.5; hit = null; frozen = 0;
 }
 
 function makeRival() {
@@ -69,7 +69,7 @@ function step() {
     if (p) {
       if (kite.vy < 0) {
         if (!r.touching) { r.cut = true; score++; }
-      } else if (r.vy < 0) { state = 'over'; hit = p; return; }
+      } else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
     }
     r.touching = !!p;
   }
@@ -250,28 +250,32 @@ function draw() {
     drawKite(r, color, r.cut ? r.spin || 0 : tilt(r.vy), r.w * 4);
   }
   const mine = kite.vy < 0 ? '#ffd23f' : '#4fc3f7';
-  const cutLoose = state === 'over' && hit;
+  const cutLoose = state === 'over' && hit && !frozen;
   if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(kite); }
   else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
   const angle = cutLoose ? kite.spin || 0
-    : state === 'over' ? Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
+    : state === 'over' && !hit ? Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
   drawKite(kite, mine, angle, 0);
 
   text(score, 45, 36);
   if (state === 'ready') {
-    text('Hold to rise, release to fall', 560, 18);
-    text('You: yellow = rising. Rival: red = rising.', 590, 14);
+    text('Hold to be rising when strings cross', 575, 18);
   }
   if (state === 'over') {
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
     if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); ctx.stroke(); }
-    text(hit ? 'String cut!' : 'Hit the rooftops!', 280, 34);
-    text('Tap or press Space to restart', 315, 18);
+    // After a cut, keep the words below the kites, or up top if the crossing is down there.
+    const y = !hit ? 280 : hit.y > 490 ? 110 : 545;
+    text(hit ? 'String cut!' : 'Hit the rooftops!', y, 34);
+    if (hit) text(kite.vy > 0 ? 'You were falling, rival was rising'
+                              : "You weren't rising, rival was rising", y + 32, 17);
+    if (!frozen) text('Tap or press Space to restart', y + 62, 15);
   }
   ctx.restore();
 }
 
 function press() {
+  if (frozen) return; // or a quick tap would skip the explanation
   if (state === 'over') reset();
   state = 'play'; held = true;
 }
@@ -290,10 +294,13 @@ let last = performance.now(), acc = 0;
 function frame(now) {
   const dt = Math.min(Math.max(now - last, 0) / 1000, 0.1);
   acc += dt;
-  clock += dt;
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
-  if (state === 'over') afterDeath(dt);
+  if (frozen) frozen = Math.max(0, frozen - dt);
+  else {
+    clock += dt;
+    if (state === 'over') afterDeath(dt);
+  }
   draw();
   requestAnimationFrame(frame);
 }
