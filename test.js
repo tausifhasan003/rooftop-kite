@@ -23,6 +23,30 @@ const assert = require('assert');
   assert.deepStrictEqual(await duel(false, false), { state: 'play', score: 0 }, 'both falling: nothing');
   assert.deepStrictEqual(await duel(true, true), { state: 'play', score: 1 }, 'both rising: I win the tie');
 
+  // Strings already crossed, harmlessly, then the rival starts rising.
+  assert.strictEqual(await page.evaluate(() => {
+    reset(); state = 'play'; spawnIn = 1e9; kite.y = 300; kite.vy = 100;
+    rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: true, cut: false });
+    step();
+    return state;
+  }), 'over', 'rival turns rising while crossed: run ends');
+
+  // A player who is always falling is cut by the first or second rival to reach them.
+  assert.strictEqual(await page.evaluate(() => {
+    let survived = 0;
+    for (let n = 0; n < 300; n++) {
+      reset(); state = 'play';
+      const met = new Set();
+      for (let i = 0; i < 3600 && state === 'play' && met.size <= 2; i++) {
+        held = false; kite.y = 300; kite.vy = 100;
+        step();
+        rivals.forEach(r => r.touching && met.add(r));
+      }
+      if (state !== 'over') survived++;
+    }
+    return survived;
+  }), 0, 'falling player is cut');
+
   assert.strictEqual(await page.evaluate(() => {
     reset(); state = 'play'; spawnIn = 1e9; held = true;
     for (let i = 0; i < 600; i++) step();

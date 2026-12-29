@@ -64,10 +64,12 @@ function step() {
     r.y = r.base + r.amp * Math.sin(r.w * r.t);
     r.vy = r.amp * r.w * Math.cos(r.w * r.t);
     const p = intersect(ANCHOR, kite, anchorOf(r), r);
-    // Decided only at the moment the strings first touch. Ties go to the player.
-    if (p && !r.touching) {
-      if (kite.vy < 0) { r.cut = true; score++; }
-      else if (r.vy < 0) { state = 'over'; hit = p; return; }
+    // I cut only at first touch. A rising rival ends my run at any time while crossed,
+    // unless I am rising too.
+    if (p) {
+      if (kite.vy < 0) {
+        if (!r.touching) { r.cut = true; score++; }
+      } else if (r.vy < 0) { state = 'over'; hit = p; return; }
     }
     r.touching = !!p;
   }
