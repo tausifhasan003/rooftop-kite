@@ -69,6 +69,20 @@ const assert = require('assert');
     return missed;
   }), 0, 'every rival reaches my string');
 
+  // Dropping below the rooftop line ends the run.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    reset(); state = 'play'; spawnIn = 1e9; held = false;
+    for (let i = 0; i < 600 && state === 'play'; i++) step();
+    return [state, hit, kite.y > ROOF, kite.y < ROOF + 5];
+  }), ['over', null, true, true], 'roof ends the run');
+
+  // It then flutters down, even if the button is held, and the next press restarts.
+  const y0 = await page.evaluate(() => { held = true; return kite.y; });
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(y => kite.y > y + 20 && kite.x !== KITE_X, y0), 'flutters down');
+  await page.keyboard.press('Space');
+  assert.deepStrictEqual(await page.evaluate(() => [state, kite.x, kite.y < ROOF]), ['play', 200, true], 'restart mid-flutter');
+
   await page.evaluate(() => { reset(); state = 'over'; score = 3; hit = { x: 0, y: 0 }; });
   await page.keyboard.down('Space');
   assert.deepStrictEqual(await page.evaluate(() => [state, score, held]), ['play', 0, true], 'restart on one press');
