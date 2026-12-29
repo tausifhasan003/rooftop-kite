@@ -450,6 +450,62 @@ const assert = require('assert');
   await page.waitForTimeout(400);
   assert(await page.evaluate(() => flyer.pose < 0.1), 'and lets it relax');
 
+  // Reactions: a hop on a cut, a slump when cut, neither in the way of the next run.
+  await page.evaluate(() => {
+    // Where the head is actually drawn, and whether a fist covers the string's starting point.
+    window.drawnFlyer = () => {
+      const arc = ctx.arc; let head, holding = false;
+      ctx.arc = function (x, y, radius, ...rest) {
+        const at = this.getTransform().transformPoint({ x, y });
+        const wx = (at.x - offX) / scale, wy = (at.y - offY) / scale;
+        if (radius === 6 && x === 0 && y === 0) head = wy;
+        if (radius === 4.5 && Math.hypot(wx - ANCHOR.x, wy - ANCHOR.y) <= 4.5) holding = true;
+        arc.call(this, x, y, radius, ...rest);
+      };
+      draw();
+      ctx.arc = arc;
+      return { head, holding };
+    };
+    window.watch = seconds => Array.from({ length: Math.round(seconds * 60) }, () => { react(1 / 60); return drawnFlyer(); });
+    window.cutOne = () => {
+      reset(); held = false; state = 'play'; spawnIn = 1e9; kite.y = 300; kite.vy = -100;
+      react(0);
+      rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: 0, cut: false });
+      step();
+    };
+    window.getCut = () => { reset(); held = false; react(0); state = 'over'; hit = { x: 100, y: 400 }; };
+  });
+  const reactions = () => page.evaluate(() => {
+    reset(); const still = drawnFlyer().head;
+    cutOne(); const hop = watch(0.6).map(f => ({ up: still - f.head, holding: f.holding }));
+    getCut(); const slump = watch(0.6).map(f => ({ down: f.head - still, holding: f.holding }));
+    reset(); state = 'play'; state = 'over'; hit = null; const fall = watch(0.3).map(f => f.head - still);
+    reset(); const after = drawnFlyer().head - still;
+    return { score: 1, hop, slump, fall, after };
+  });
+  const moving = await reactions();
+  const ups = moving.hop.map(f => f.up);
+  assert(Math.max(...ups) > 5, `jumps on a cut: ${Math.max(...ups)}`);
+  assert(ups.slice(24).every(u => Math.abs(u) < 0.01), 'and lands within 0.4s');
+  assert(moving.slump[2].down < moving.slump[18].down && moving.slump[18].down > 3, 'slumps quickly, not instantly');
+  assert([...moving.hop, ...moving.slump].every(f => f.holding), 'never lets go of the string');
+  assert(moving.fall.every(d => Math.abs(d) < 0.01), 'no slump for hitting the roof');
+  assert(Math.abs(moving.after) < 0.01, 'restart is upright at once');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const calmed = await reactions();
+  assert(calmed.hop.every(f => Math.abs(f.up) < 0.01), 'reduced motion: no jump');
+  assert(calmed.slump[0].down > 3 && calmed.slump.every(f => f.down === calmed.slump[0].down), 'reduced motion: still pose, no movement');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // In the running game the slump plays during the death freeze, and restart is no later than before.
+  await page.evaluate(() => { getCut(); frozen = 0.5; });
+  await page.waitForTimeout(350);
+  assert(await page.evaluate(() => frozen > 0 && flyer.slump > 0.8), 'slumps while the crossing is shown');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Space');
+  assert.deepStrictEqual(await page.evaluate(() => [state, flyer.slump]), ['play', 0], 'restart at once');
+
   // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
   const context = await browser.newContext({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: { width: 390, height: 844 } });
   const phone = await context.newPage();
