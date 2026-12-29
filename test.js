@@ -126,6 +126,39 @@ const assert = require('assert');
   await page.evaluate(() => reset());
   for (const line of ['Click, tap or hold Space', 'to be rising when strings cross']) assert((await shown()).includes(line), 'hint before the first run');
 
+  // A cut says why, beside the crossing, for the first three cuts of each game.
+  const teller = await browser.newPage();
+  teller.on('pageerror', e => errors.push(e.message));
+  await teller.goto('file://' + __dirname + '/index.html');
+  const told = await teller.evaluate(() => {
+    const meet = (rising) => {
+      kite.y = 300; kite.vy = rising ? -100 : 100; held = rising;
+      rivals = [{ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, cut: false }];
+      step();
+    };
+    const shows = () => { const said = [], fill = ctx.fillText; ctx.fillText = s => said.push(String(s)); draw(); ctx.fillText = fill; return said.includes('Cut! You were rising'); };
+    const start = () => { reset(); state = 'play'; spawnIn = 1e9; };
+    const out = {};
+    start(); meet(true);
+    const at = intersect(ANCHOR, kite, anchorOf(rivals[0]), rivals[0]);
+    out.where = Math.hypot(note.x - at.x, note.y - at.y);
+    out.firstGame = [shows()];
+    for (let i = 0; i < 3; i++) { note = null; meet(true); out.firstGame.push(shows()); }
+    start(); out.afterRestart = shows(); meet(true); out.nextGame = shows();
+    meet(false); out.whenCut = [state, shows()];
+    start(); meet(false); out.neverForTheirs = [state, note];
+    start(); meet(true);
+    return out;
+  });
+  assert(told.where < 1, 'at the crossing');
+  delete told.where;
+  assert.deepStrictEqual(told, { firstGame: [true, true, true, false], afterRestart: false, nextGame: true, whenCut: ['over', false], neverForTheirs: ['over', null] });
+  await teller.waitForTimeout(400);
+  assert(await teller.evaluate(() => note !== null), 'still up after 0.4 s');
+  await teller.waitForTimeout(1100);
+  assert(await teller.evaluate(() => note === null && state === 'play'), 'gone after about a second');
+  await teller.close();
+
   await die(true, 70, 0, 1); // held too long at the top
   assert((await shown()).includes("You weren't rising, rival was rising"), 'reason at the top');
 
@@ -620,6 +653,10 @@ const assert = require('assert');
           for (const b of boxes) if (top < b.bottom && bottom > b.top) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
           const { skull } = flyerPose(), reach = 14 * scale;
           if (left < offX + skull.x * scale + reach && bottom > offY + skull.y * scale - reach) problems.push(`${name}: "${s}" touches the flyer`);
+          if (note && String(s).startsWith('Cut!')) { // beside its crossing, never on it
+            const px = note.x * t.a + t.e, py = note.y * t.d + t.f;
+            if (px > left - 6 * t.a && px < right + 6 * t.a && py > 110 * t.d + t.f && py < 510 * t.d + t.f) problems.push(`${name}: covers the crossing`);
+          }
           boxes.push({ s, top, bottom });
           fill.call(this, s, x, y);
         };
@@ -628,6 +665,7 @@ const assert = require('assert');
       };
       read('ready', () => {});
       read('lessons', () => { state = 'play'; beaten = true; for (const tip of TIPS) tip.left = 1; });
+      for (const [x, y] of [[60, 560], [100, 470], [160, 350], [188, 250], [200, 75], [45, 595]]) read(`cut note at ${x},${y}`, () => { state = 'play'; score = 1; note = { x, y, left: 1 }; });
       for (const y of [300, 600]) read('cut at ' + y, () => { state = 'over'; beaten = true; hit = { x: 100, y }; });
       read('roof', () => { state = 'over'; kite.y = 520; });
       // The same seeded game, played by the same rule of thumb.

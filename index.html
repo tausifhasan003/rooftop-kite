@@ -49,6 +49,9 @@ const TIPS = [
 let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt, atTop, offFor; // skyAt: 0 sunset, 1 night, 2 dawn
 let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
 let air = 0; // like clock, but for clouds, birds and washing, which never pause
+// Says why a cut happened, beside the crossing, for the first few cuts of each game.
+const NOTED_CUTS = 3, NOTE_SECONDS = 1;
+let note = null; // where, and seconds left
 
 // Best score, kept on this device. Storage can be missing or throw; the game plays on without it.
 const BEST_KEY = 'rooftop-kite-best';
@@ -63,7 +66,7 @@ function keepBest() {
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false;
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null;
   Object.assign(flyer, { cheer: 0, cuts: 0 });
 }
 
@@ -112,7 +115,7 @@ function step() {
     // While strings are crossed: if I am rising I cut, even if the rival is too. Otherwise
     // a rising rival ends my run.
     if (p) {
-      if (rising()) { r.cut = true; score++; }
+      if (rising()) { r.cut = true; score++; if (score <= NOTED_CUTS) note = { ...p, left: NOTE_SECONDS }; }
       else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
     }
   }
@@ -743,13 +746,13 @@ function drawGrip(color) {
 }
 
 const MIN_TEXT = 14; // CSS pixels
-function text(s, y, size, color = '#fff') {
+function text(s, y, size, color = '#fff', x = W / 2) {
   size = Math.max(size, MIN_TEXT * cssPx);
   ctx.fillStyle = color; ctx.textAlign = 'center';
   ctx.font = `bold ${size}px system-ui, sans-serif`;
   ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineJoin = 'round';
-  ctx.strokeText(s, W / 2, y);
-  ctx.fillText(s, W / 2, y);
+  ctx.strokeText(s, x, y);
+  ctx.fillText(s, x, y);
 }
 
 // Rivals fade in at the edge of play and out once their string is past my hand, so a
@@ -796,6 +799,14 @@ function draw() {
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
 
+  if (note && state === 'play') {
+    // Neither string runs level with the crossing: go left of it, or right if the edge is near.
+    const words = 'Cut! You were rising', size = Math.max(15, MIN_TEXT * cssPx);
+    ctx.font = `bold ${size}px system-ui, sans-serif`;
+    const width = ctx.measureText(words).width;
+    const x = note.x - 14 - width >= view.left + 4 ? note.x - 14 - width / 2 : Math.min(view.right - 4 - width / 2, note.x + 14 + width / 2);
+    text(words, Math.max(110, Math.min(520, note.y + size / 3)), size, '#ffd23f', x); // clear of the score and the flyer
+  }
   text(score, 45, 36);
   text(`Best: ${best}`, 68, 15);
   if (beaten) text('New best!', 88, 15, '#ffd23f');
@@ -934,6 +945,7 @@ function frame(now) {
   keepBest();
   listen(dt);
   animateFlyer(dt);
+  if (note && (note.left -= dt) <= 0) note = null;
   if (state === 'play') {
     for (const tip of TIPS) {
       if (tip.left !== null) tip.left -= dt;
