@@ -25,7 +25,7 @@ const assert = require('assert');
 
   // Strings already crossed, harmlessly, then the rival starts rising.
   assert.strictEqual(await page.evaluate(() => {
-    reset(); state = 'play'; spawnIn = 1e9; kite.y = 300; kite.vy = 100;
+    reset(); state = 'play'; spawnIn = 1e9; held = false; kite.y = 300; kite.vy = 100;
     rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: true, cut: false });
     step();
     return state;
@@ -50,8 +50,9 @@ const assert = require('assert');
   assert.strictEqual(await page.evaluate(() => {
     reset(); state = 'play'; spawnIn = 1e9; held = true;
     for (let i = 0; i < 600; i++) step();
+    held = false;
     return kite.vy;
-  }), 0, 'holding at the ceiling is not rising');
+  }), 0, 'the ceiling stops the kite');
 
   assert.strictEqual(await page.evaluate(() => {
     let missed = 0;
@@ -92,17 +93,17 @@ const assert = require('assert');
     return said;
   });
   // One step into a rising rival's string.
-  const die = (hold, y, vy) => page.evaluate(([hold, y, vy]) => {
-    reset(); state = 'play'; spawnIn = 1e9; held = hold; kite.y = y; kite.vy = vy;
+  const die = (hold, y, vy, used = 0) => page.evaluate(([hold, y, vy, used]) => {
+    reset(); state = 'play'; spawnIn = 1e9; held = hold; kite.y = y; kite.vy = vy; atTop = used;
     rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: false, cut: false });
     step();
-  }, [hold, y, vy]);
+  }, [hold, y, vy, used]);
   const at = () => page.evaluate(() => [state, kite.x, kite.y, clock]);
 
   await page.evaluate(() => reset());
   assert((await shown()).includes('Hold to be rising when strings cross'), 'hint before the first run');
 
-  await die(true, 70, 0); // holding at the very top
+  await die(true, 70, 0, 1); // held too long at the top
   assert((await shown()).includes("You weren't rising, rival was rising"), 'reason at the top');
 
   // Cut while falling: frozen for half a second, reason shown, a press does not skip it.
@@ -127,6 +128,45 @@ const assert = require('assert');
   assert.deepStrictEqual(await page.evaluate(() => [state, score, held]), ['play', 0, true], 'restart on one press');
   await page.keyboard.up('Space');
   assert.strictEqual(await page.evaluate(() => held), false, 'release');
+
+  // Holding counts as rising from the instant of the press, even while momentum still drops the kite.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    reset(); state = 'play'; spawnIn = 1e9; held = true; kite.y = 300; kite.vy = MAX_V;
+    rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: false, cut: false });
+    step();
+    return [state, score, kite.vy > 0];
+  }), ['play', 1, true], 'holding is rising');
+
+  // At the ceiling a hold is worth half a second.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    reset(); held = false; state = 'play'; spawnIn = 1e9; kite.y = TOP; press();
+    const after = seconds => { for (let i = 0; i < seconds * 120; i++) step(); return rising(); };
+    const seen = [after(0.45), after(0.1)];
+    press(); seen.push(after(0.02)); // a second finger is not a new hold
+    release(); press(); seen.push(after(0.02), after(0.6));
+    release();
+    return seen;
+  }), [true, false, false, true, false], 'half a second per hold at the top');
+
+  // The kite blinks white just before it turns blue.
+  assert.deepStrictEqual(await page.evaluate(() => [0.1, 0.26, 0.35, 0.42, 0.6].map(seconds => {
+    reset(); state = 'play'; spawnIn = 1e9; held = true; kite.y = TOP; atTop = seconds;
+    let colour; const paint = drawKite;
+    drawKite = (k, c, ...rest) => { if (k === kite) colour = c; paint(k, c, ...rest); };
+    draw(); drawKite = paint; held = false;
+    return colour;
+  })), ['#ffd23f', '#ffffff', '#ffd23f', '#ffffff', '#4fc3f7'], 'flash before blue');
+
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const notCut = [];
+    for (let n = 0; n < 200; n++) {
+      reset(); held = false; press();
+      for (let i = 0; i < 120 * 60 && state === 'play'; i++) step();
+      if (!(state === 'over' && hit)) notCut.push(n);
+    }
+    held = false;
+    return notCut;
+  }), [], 'holding for a whole run without releasing ends in a cut');
 
   // Difficulty ramp. Math.random is fixed at 0.5: base speed 75, base gap 2.7s.
   const rivalAt = t => page.evaluate(t => {
@@ -158,20 +198,20 @@ const assert = require('assert');
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
     window.reseed = n => { seed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed });
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed } = s); state = 'play';
+      ({ score, spawnIn, elapsed, seed, held, atTop } = s); state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
       let paths = [snap()];
       for (let n = 0; n < seconds * 5; n++) {
         const next = new Map();
         for (const path of paths) for (const hold of [true, false]) {
-          load(path); held = hold;
+          load(path); if (hold) press(); else release();
           for (let i = 0; i < 24 && state === 'play'; i++) step();
           if (state !== 'play') continue;
-          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score].join();
+          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score, held, Math.round(atTop * 5)].join();
           if (!next.has(key)) next.set(key, snap());
         }
         paths = [...next.values()]
@@ -185,7 +225,7 @@ const assert = require('assert');
 
   // The search must be able to say no: at the top (not rising), already crossed by a rising rival.
   assert.strictEqual(await page.evaluate(() => {
-    reset(); reseed(1); state = 'play'; spawnIn = 1e9; kite.y = TOP;
+    reset(); reseed(1); state = 'play'; spawnIn = 1e9; kite.y = TOP; held = true; atTop = 1;
     rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: true, cut: false });
     return survives(2);
   }), false, 'search detects a hopeless position');
