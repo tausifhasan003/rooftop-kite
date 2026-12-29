@@ -6,9 +6,10 @@
 <title>Rooftop Kite</title>
 <meta name="claude:search" content="Rooftop Kite is a one-button kite fighting game. Hold to make the kite rise, release to let it fall, and cut rival kite strings. It is set at dusk over the rooftops of Dhaka, with drifting clouds, water tanks and swaying kite tails.">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none;
-           user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  * { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; touch-action: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
 </style>
 </head>
 <body>
@@ -291,6 +292,10 @@ addEventListener('pointerup', release);
 addEventListener('pointercancel', release);
 addEventListener('blur', release);
 addEventListener('contextmenu', e => e.preventDefault());
+// iOS opens its copy/paste popup on long-press unless the touch itself is cancelled.
+for (const type of ['touchstart', 'touchmove', 'touchend', 'selectstart']) {
+  document.addEventListener(type, e => e.preventDefault(), { passive: false });
+}
 addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) press(); } });
 addEventListener('keyup', e => { if (e.code === 'Space') release(); });
 addEventListener('resize', resize);

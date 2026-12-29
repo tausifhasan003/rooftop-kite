@@ -211,6 +211,24 @@ const assert = require('assert');
     return stuck;
   }), [], 'whole games through the ramp and cap have a way through');
 
+  // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  const phone = await context.newPage();
+  phone.on('pageerror', e => errors.push(e.message));
+  await phone.goto('file://' + __dirname + '/index.html');
+  assert.deepStrictEqual(await phone.evaluate(() => [document.documentElement, document.body, canvas]
+    .map(el => [getComputedStyle(el).userSelect, getComputedStyle(el).touchAction])),
+    Array(3).fill(['none', 'none']), 'no selection or gestures anywhere');
+  assert(await phone.evaluate(() => document.querySelector('style').textContent.includes('-webkit-touch-callout: none')), 'no callout');
+  assert.deepStrictEqual(await phone.evaluate(() => ['touchstart', 'touchmove', 'touchend', 'contextmenu', 'selectstart']
+    .filter(type => document.body.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })))), [], 'defaults cancelled');
+  const touch = await context.newCDPSession(phone);
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 190, y: 400 }] });
+  await phone.waitForTimeout(1000);
+  assert.deepStrictEqual(await phone.evaluate(() => [held, String(getSelection())]), [true, ''], 'touch hold');
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert.strictEqual(await phone.evaluate(() => held), false, 'touch release');
+
   assert.deepStrictEqual(errors, []);
   await browser.close();
   console.log('all checks passed');
