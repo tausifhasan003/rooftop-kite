@@ -833,17 +833,11 @@ function draw() {
 
 // Sound, all made here: no files. Like the flyer, it only watches the game.
 const MUTE_KEY = 'rooftop-kite-muted', RATE = 22050;
-// Notes are [start s, Hz, length s, loudness, Hz to slide to]. A loop's tails wrap to its start.
-const beats = (loud, length, ...list) => list.map(([beat, hz]) => [beat * 0.6, hz, length, loud]);
+// Three short, soft effects and no music. Notes are [start s, Hz, length s, loudness, Hz to slide to].
 const SCORES = {
-  // Sixteen slow beats on a five-note scale, over a low note every four.
-  music: [9.6, [...beats(0.05, 0.9, [0, 329.6], [1, 392], [2, 440], [3.5, 392], [4, 523.3], [6, 440], [6.5, 392], [7, 329.6],
-    [8, 293.7], [9, 329.6], [10, 392], [11.5, 329.6], [12, 293.7], [13, 261.6], [14, 293.7], [15, 392]),
-    ...beats(0.035, 2.4, [0, 130.8], [4, 110], [8, 98], [12, 130.8])]],
-  tug: [0.13, [[0, 240, 0.13, 0.22, 340]]],
-  cut: [0.33, [[0, 880, 0.12, 0.35, 1320], [0.08, 1320, 0.25, 0.3]]],
-  lost: [0.6, [[0, 440, 0.55, 0.45, 110], [0.05, 330, 0.55, 0.25, 82]]],
-  best: [0.95, [[0.15, 523.3, 0.2, 0.3], [0.25, 659.3, 0.2, 0.3], [0.35, 784, 0.2, 0.3], [0.45, 1046.5, 0.5, 0.35]]], // after the cut
+  cut: [0.22, [[0, 660, 0.1, 0.13, 880], [0.07, 880, 0.15, 0.11]]],
+  lost: [0.35, [[0, 330, 0.35, 0.16, 165]]],
+  best: [0.6, [[0.18, 523.3, 0.14, 0.11], [0.27, 659.3, 0.14, 0.11], [0.36, 784, 0.24, 0.13]]], // after the cut
 };
 
 function tune(seconds, notes) {
@@ -851,8 +845,8 @@ function tune(seconds, notes) {
   for (const [at, hz, length, loud, to = hz] of notes) {
     for (let i = 0, phase = 0, n = Math.round(length * RATE); i < n; i++) {
       phase += 2 * Math.PI * (hz + (to - hz) * i / n) / RATE;
-      const fade = Math.min(1, i / (0.008 * RATE)) * (1 - i / n) ** 2;
-      out[(Math.round(at * RATE) + i) % out.length] += loud * fade * (Math.sin(phase) + 0.3 * Math.sin(2 * phase));
+      const fade = Math.min(1, i / (0.015 * RATE)) * (1 - i / n) ** 2;
+      out[Math.round(at * RATE) + i] += loud * fade * (Math.sin(phase) + 0.3 * Math.sin(2 * phase));
     }
   }
   return out;
@@ -864,10 +858,10 @@ let audio = null, speaker = null, muted = false;
 const buffers = {};
 try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch {}
 
-function play(name, loop = false) {
-  if (!loop && audio?.state !== 'running') return; // or effects would pile up, then all sound at once
+function play(name) {
+  if (audio?.state !== 'running') return; // or effects would pile up, then all sound at once
   const source = audio.createBufferSource();
-  source.buffer = buffers[name]; source.loop = loop;
+  source.buffer = buffers[name];
   source.connect(speaker); source.start();
 }
 
@@ -883,20 +877,19 @@ function wake(e) {
       buffers[name] = audio.createBuffer(1, wave.length, RATE);
       buffers[name].getChannelData(0).set(wave);
     }
-    play('music', true);
+    // Some iPhones only unlock if something starts inside the press: one silent sample.
+    const unlock = audio.createBufferSource();
+    unlock.buffer = audio.createBuffer(1, 1, RATE); unlock.connect(speaker); unlock.start();
   }
   if (!document.hidden && audio.state !== 'running') audio.resume().catch(() => {});
 }
 
 const heard = { score: 0, state: 'ready', beaten: false };
-let tugIn = 0;
-function listen(dt) {
+function listen() {
   if (score > heard.score) play('cut');
   if (state === 'over' && heard.state !== 'over' && hit) play('lost');
   if (beaten && !heard.beaten) play('best');
   Object.assign(heard, { score, state, beaten });
-  if (state !== 'play' || !held) tugIn = 0;
-  else if ((tugIn -= dt) <= 0) { play('tug'); tugIn += TUG_SECONDS; }
 }
 
 const muteButton = document.getElementById('mute');
@@ -943,7 +936,7 @@ function frame(now) {
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
   keepBest();
-  listen(dt);
+  listen();
   animateFlyer(dt);
   if (note && (note.left -= dt) <= 0) note = null;
   if (state === 'play') {

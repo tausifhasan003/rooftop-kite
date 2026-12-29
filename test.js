@@ -915,13 +915,14 @@ const assert = require('assert');
   const strict = await chromium.launch({ args: ['--autoplay-policy=user-gesture-required'] });
   const running = p => p.waitForFunction(() => audio?.state === 'running', null, { timeout: 3000 });
   // How loud what reaches the speaker is, over a moment of real playback.
-  const level = p => p.evaluate(async () => {
+  const level = (p, name) => p.evaluate(async name => {
     const meter = audio.createAnalyser(); meter.fftSize = 2048; speaker.connect(meter);
     const data = new Float32Array(meter.fftSize); let most = 0;
+    if (name) play(name);
     for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, 60)); meter.getFloatTimeDomainData(data); for (const v of data) most = Math.max(most, Math.abs(v)); }
     speaker.disconnect(meter);
     return most;
-  });
+  }, name);
   const desk = await strict.newContext({ viewport: { width: 390, height: 844 } });
   const ear = await desk.newPage();
   ear.on('pageerror', e => errors.push(e.message));
@@ -931,14 +932,15 @@ const assert = require('assert');
   await ear.mouse.click(362, 30); // the button, as the very first press
   assert.deepStrictEqual(await game(), ['ready', false, true], 'mute is not a game tap');
   await running(ear);
-  assert(await level(ear) < 0.001, 'muted: nothing comes out');
+  assert(await level(ear, 'cut') < 0.001, 'muted: nothing comes out');
   await ear.reload();
   assert.deepStrictEqual(await ear.evaluate(() => [muted, muteButton.getAttribute('aria-pressed')]), [true, 'true'], 'mute is remembered');
   await ear.click('#mute');
   assert.deepStrictEqual(await game(), ['ready', false, false], 'unmuted, still not a game tap');
   await running(ear);
-  const music = await level(ear);
-  assert(music > 0.02 && music < 0.25, `the loop plays, softly: ${music}`);
+  assert(await level(ear) < 0.001, 'no music: silent between effects');
+  const effect = await level(ear, 'cut');
+  assert(effect > 0.03 && effect < 0.25, `an effect is heard, softly: ${effect}`);
   await ear.keyboard.down('Space'); // after clicking the button
   assert.deepStrictEqual(await game(), ['play', true, false], 'Space still flies');
   await ear.keyboard.up('Space');
@@ -959,8 +961,8 @@ const assert = require('assert');
     frame = () => {};
     return new Promise(done => setTimeout(() => {
       const log = [], real = play; play = name => { log.push(name); real(name); };
-      const after = (setup, frames = 1) => { setup(); log.length = 0; for (let i = 0; i < frames; i++) listen(1 / 60); return log.join(); };
-      reset(); held = false; best = 0; beaten = false; listen(0);
+      const after = (setup, frames = 1) => { setup(); log.length = 0; for (let i = 0; i < frames; i++) listen(); return log.join(); };
+      reset(); held = false; best = 0; beaten = false; listen();
       done({
         ready: after(() => {}, 30),
         hold: after(() => press(), 60),
@@ -973,17 +975,15 @@ const assert = require('assert');
       });
     }, 100));
   });
-  assert.deepStrictEqual(heardNow, { ready: '', hold: 'tug,tug,tug', letGo: '', firstCut: 'cut,best', nextCut: 'cut', cutMe: 'lost', restart: '', roof: '' });
-  // Loudness, as the loudest twentieth of a second of each.
+  assert.deepStrictEqual(heardNow, { ready: '', hold: '', letGo: '', firstCut: 'cut,best', nextCut: 'cut', cutMe: 'lost', restart: '', roof: '' });
+  // Length and loudness of each.
   const loud = await ear.evaluate(() => Object.fromEntries(Object.entries(SCORES).map(([name, score]) => {
-    const wave = tune(...score), span = RATE / 20; let rms = 0, peak = 0;
-    for (let a = 0; a + span <= wave.length; a += span / 4) { let sum = 0; for (let i = 0; i < span; i++) sum += wave[Math.floor(a) + i] ** 2; rms = Math.max(rms, Math.sqrt(sum / span)); }
+    const wave = tune(...score); let peak = 0;
     for (const v of wave) peak = Math.max(peak, Math.abs(v));
-    return [name, { rms, peak, seconds: score[0], seam: Math.abs(wave[0] - wave[wave.length - 1]) }];
+    return [name, { peak, seconds: score[0] }];
   })));
-  for (const name of ['tug', 'cut', 'lost', 'best']) assert(loud.music.rms < 0.75 * loud[name].rms && loud.music.peak < 0.75 * loud[name].peak, `music quieter than ${name}: ${loud.music.rms.toFixed(3)} against ${loud[name].rms.toFixed(3)}`);
-  assert(loud.music.peak + loud.cut.peak + loud.best.peak < 1, 'no clipping when they stack');
-  assert(loud.music.seconds <= 12 && loud.music.seam < 0.02, 'a short loop without a click at the join');
+  assert.deepStrictEqual(Object.keys(loud), ['cut', 'lost', 'best'], 'only these three sounds');
+  for (const [name, { peak, seconds }] of Object.entries(loud)) assert(peak > 0.05 && peak < 0.2 && seconds <= 0.6, `${name} is short and soft: ${seconds} s, peak ${peak.toFixed(2)}`);
   await desk.close();
 
   // On a phone, the first tap starts it: nothing until the finger lifts, as iOS requires.
@@ -996,6 +996,7 @@ const assert = require('assert');
   assert.deepStrictEqual(await mobile.evaluate(() => [held, audio]), [true, null], 'finger down: flying, no sound yet');
   await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await running(mobile);
+  assert(await level(mobile, 'lost') > 0.03, 'heard after the first tap');
   await mobile.evaluate(() => { reset(); held = false; });
   await mobile.tap('#mute');
   await mobile.waitForFunction(() => muted, null, { timeout: 3000 });
