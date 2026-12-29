@@ -407,7 +407,7 @@ const assert = require('assert');
   // The flyer: every frame of a long, random game, with holds, releases, cuts, deaths and restarts.
   await page.evaluate(() => {
     window.film = (seconds, each = () => {}) => Array.from({ length: Math.round(seconds * 60) }, (_, i) => {
-      each(i); if (!calm.matches) clock += 1 / 60; animateFlyer(1 / 60); // as frame() does
+      each(i); if (!calm.matches) { clock += 1 / 60; air += 1 / 60; } animateFlyer(1 / 60); // as frame() does
       const p = flyerPose();
       return { p, arms: flyer.arms.pull, spool: flyer.spool, holding: [p.near, p.far].some(a => Math.hypot(a.hand.x - ANCHOR.x, a.hand.y - ANCHOR.y) <= FIST) };
     });
@@ -514,7 +514,7 @@ const assert = require('assert');
     await page.emulateMedia({ reducedMotion });
     await page.evaluate(() => { reset(); state = 'play'; spawnIn = 1e9; kite.y = 300; held = true; });
     await page.waitForTimeout(100);
-    const look = () => page.evaluate(() => ({ clock, phase: flyer.phase, spool: flyer.spool, y: kite.y }));
+    const look = () => page.evaluate(() => ({ clock, air, phase: flyer.phase, spool: flyer.spool, y: kite.y }));
     const a = await look(); await page.waitForTimeout(200);
     const b = await look();
     await page.evaluate(() => { held = false; }); await page.waitForTimeout(300);
@@ -534,7 +534,7 @@ const assert = require('assert');
       const flutter = drawn()[0][0]; afterDeath(0.2); const sway = +(kite.x - KITE_X).toFixed(3), fell = kite.y > ROOF + 40;
       const warning = [0.26, 0.35, 0.42, 0.6].map(t => { reset(); state = 'play'; held = true; kite.y = TOP; atTop = t; return drawn()[0][1]; });
       reset(); held = false;
-      return { scenery: b.clock - a.clock, tugs: b.phase - a.phase, spool: c.spool - b.spool, kiteMoved: b.y !== a.y, tumbling, flutter, sway, fell, warning };
+      return { scenery: b.clock - a.clock + b.air - a.air, tugs: b.phase - a.phase, spool: c.spool - b.spool, kiteMoved: b.y !== a.y, tumbling, flutter, sway, fell, warning };
     }, [a, b, c]);
   };
   const normal = await moves('no-preference');
@@ -616,7 +616,7 @@ const assert = require('assert');
       frame = () => {}; reset();
       const real = [drawAside, drawSides], out = { play: 0, beside: 0 };
       for (const [at, time] of [[0, 0], [1, 40], [2, 95]]) {
-        skyAt = at; clock = time;
+        skyAt = at; clock = air = time;
         draw(); const a = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
         drawAside = drawSides = () => {};
         draw(); const b = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -629,9 +629,6 @@ const assert = require('assert');
         }
       }
       // The sway, the birds and the far kites move; far kites keep away from where rivals show.
-      // Over the lowest side building the street's roofline never blinks out as it scrolls.
-      out.gaps = 0;
-      if (sides) for (clock = 0; clock < 60; clock += 0.7) { draw(); if (ctx.getImageData(offX - 72 * scale, offY + (ROOF + 2.5) * scale, 1, 1).data[0] < 150) out.gaps++; }
       out.moves = sides ? sides.lines.length : 0;
       out.kitesApart = FAR_KITES.every(([x, , , size]) => size <= 6 && (x + 16 < -180 || x - 16 > W + 14));
       out.heights = new Set(SIDES.map(b => b[1])).size;
@@ -642,9 +639,35 @@ const assert = require('assert');
     await wide.reload(); await wide.emulateMedia({ reducedMotion: 'reduce' }); await wide.waitForTimeout(400);
     const before = await wide.evaluate(() => canvas.toDataURL()); await wide.waitForTimeout(250);
     assert(await wide.evaluate(old => canvas.toDataURL() === old, before), `${width}x${height}: birds and all hold still`);
-    if (width > height) assert(changed.beside > 50000 && changed.moves >= 1 && changed.gaps === 0 && changed.kitesApart && changed.heights >= 5, `${width}x${height}: ${JSON.stringify(changed)}`);
+    if (width > height) assert(changed.beside > 50000 && changed.moves >= 1 && changed.kitesApart && changed.heights >= 5, `${width}x${height}: ${JSON.stringify(changed)}`);
     await wide.close();
   }
+
+  // Buildings never scroll; clouds and birds never stop, not even while a cut is frozen or after it.
+  const still = await browser.newPage({ viewport: { width: 1180, height: 820 } });
+  await still.goto('file://' + __dirname + '/index.html');
+  const paint = () => still.evaluate(() => {
+    const only = (...keep) => { // a picture of just these
+      const real = [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawKite, text, string, outlined], none = () => {};
+      const [a, c, r, s] = real; drawFlyer = drawKite = text = string = outlined = none;
+      drawAside = keep.includes('sky') ? a : none; drawClouds = keep.includes('sky') ? c : none;
+      drawRooftops = keep.includes('roofs') ? r : none; drawSides = keep.includes('roofs') ? () => { const l = sides.lines; sides.lines = []; s(); sides.lines = l; } : none;
+      draw(); const picture = canvas.toDataURL();
+      [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawKite, text, string, outlined] = real;
+      return picture;
+    };
+    skyAt = 0; return { roofs: only('roofs'), sky: only('sky'), frozen, state };
+  });
+  await still.evaluate(() => { reset(); state = 'play'; held = false; spawnIn = 1e9; });
+  const seen = [await paint()]; await still.waitForTimeout(250); seen.push(await paint());
+  await still.evaluate(() => { state = 'over'; hit = { x: 100, y: 400 }; frozen = 0.5; });
+  seen.push(await paint()); await still.waitForTimeout(200); seen.push(await paint());
+  assert(seen[3].frozen > 0, 'still inside the freeze');
+  await still.waitForTimeout(600); seen.push(await paint()); await still.waitForTimeout(200); seen.push(await paint());
+  assert(seen[5].state === 'over' && !seen[5].frozen);
+  assert(seen.every(s => s.roofs === seen[0].roofs), 'buildings and rooftops stand still');
+  for (const [i, when] of [[1, 'in play'], [3, 'during the freeze'], [5, 'on the cut screen']]) assert(seen[i].sky !== seen[i - 1].sky, `clouds and birds move ${when}`);
+  await still.close();
 
   const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });
   await big.goto('file://' + __dirname + '/index.html');

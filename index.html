@@ -43,6 +43,7 @@ const TIPS = [
 
 let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt, atTop, offFor; // skyAt: 0 sunset, 1 night, 2 dawn
 let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
+let air = 0; // like clock, but for clouds, birds and washing, which never pause
 
 // Best score, kept on this device. Storage can be missing or throw; the game plays on without it.
 const BEST_KEY = 'rooftop-kite-best';
@@ -229,7 +230,7 @@ function drawClouds() {
   ctx.fillStyle = 'rgba(255, 236, 220, 0.14)';
   for (const [x0, y, size, speed] of CLOUDS) {
     const span = W + 160;
-    let x = ((x0 - clock * speed) % span + span) % span - 80;
+    let x = ((x0 - air * speed) % span + span) % span - 80;
     while (x - span > view.left - 80) x -= span;
     for (; x < view.right + 80; x += span) {
       ctx.beginPath();
@@ -278,7 +279,7 @@ function drawAside() {
 
   // Far-off kites: tiny, muted, no strings, and clear of where rivals are seen.
   for (const [home, y0, color, size] of FAR_KITES) {
-    const x = home + 9 * Math.sin(clock * 0.35 + y0), y = y0 + 6 * Math.sin(clock * 0.5 + home);
+    const x = home + 9 * Math.sin(air * 0.35 + y0), y = y0 + 6 * Math.sin(air * 0.5 + home);
     if (x < view.left || x > view.right) continue;
     ctx.globalAlpha = 0.75; ctx.fillStyle = color;
     ctx.beginPath(); ctx.moveTo(x, y - size); ctx.lineTo(x + size * 0.75, y); ctx.lineTo(x, y + size); ctx.lineTo(x - size * 0.75, y); ctx.fill();
@@ -287,11 +288,11 @@ function drawAside() {
   ctx.strokeStyle = PALE; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
   const span = view.right - view.left + 120;
   FLOCKS.forEach(([x0, y0, speed], flock) => {
-    const x = ((x0 + clock * speed) % span + span) % span + view.left - 60;
+    const x = ((x0 + air * speed) % span + span) % span + view.left - 60;
     for (const [dx, dy] of [[0, 0], [-15, -7], [-17, 8], [-31, -13]]) {
       ctx.globalAlpha = 0.65 * aside(x + dx);
       if (!ctx.globalAlpha) continue;
-      const flap = 2.5 + 1.5 * Math.sin(clock * 5 + dx + flock), y = y0 + dy;
+      const flap = 2.5 + 1.5 * Math.sin(air * 5 + dx + flock), y = y0 + dy;
       ctx.beginPath(); ctx.moveTo(x + dx - 7, y - flap); ctx.quadraticCurveTo(x + dx - 2, y - flap, x + dx, y);
       ctx.quadraticCurveTo(x + dx + 2, y - flap, x + dx + 7, y - flap); ctx.stroke();
     }
@@ -299,9 +300,9 @@ function drawAside() {
   ctx.lineCap = 'butt'; ctx.globalAlpha = 1;
 }
 
-// The buildings either side of the playing area, nearest the play first. They stand still, so
-// they are painted once per screen size and copied. [width, roof y, colour, [along, what]...]
-// The scrolling street passes behind them, its roofs level, since that line ends the run.
+// The buildings either side of the playing area, nearest the play first, painted once per
+// screen size and copied. [width, roof y, colour, [along, what]...]
+// The street between them keeps its roofs level, since that line ends the run.
 const SIDES = [
   [70, 512, '#3d625f', [16, 'plants'], [48, 'child']],
   [94, 470, '#80505c', [24, 'tank'], [64, 'dish'], [80, 'person']],
@@ -391,7 +392,7 @@ function drawSides() {
     ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + 32, y + 10, x + 64, y);
     ctx.strokeStyle = '#cfc6d6'; ctx.lineWidth = 0.8; ctx.stroke();
     [[5, 9, 13], [17, 7, 9], [27, 11, 15], [41, 8, 10], [51, 8, 13]].forEach(([d, wide, long], i) => {
-      const blow = Math.sin(clock * 1.7 + d * 0.12 + n) * 2 + 1;
+      const blow = Math.sin(air * 1.7 + d * 0.12 + n) * 2 + 1;
       ctx.fillStyle = WASHING[(i + n) % 5];
       ctx.beginPath(); ctx.moveTo(x + d, y + sag(d)); ctx.lineTo(x + d + wide, y + sag(d + wide));
       ctx.lineTo(x + d + wide + blow, y + sag(d + wide) + long); ctx.lineTo(x + d + blow, y + sag(d) + long); ctx.fill();
@@ -402,11 +403,11 @@ function drawSides() {
 // Rooftop layers, far to near. Buildings are [width, roof y, thing on the roof, color].
 // Every near roof sits exactly on ROOF, so its pale ledge is the line that ends the run.
 const LAYERS = [
-  { speed: 3, color: '#76688c', buildings: [[52, 440, 'mast'], [38, 410], [66, 455, 'tank'],
+  { color: '#76688c', buildings: [[52, 440, 'mast'], [38, 410], [66, 455, 'tank'],
     [44, 425, 'rebar'], [58, 448], [36, 405, 'mast'], [70, 436, 'tank'], [48, 460]] },
-  { speed: 8, color: '#4d4468', buildings: [[64, 478, 'tank'], [50, 455, 'rebar'], [82, 488, 'stair'],
+  { color: '#4d4468', buildings: [[64, 478, 'tank'], [50, 455, 'rebar'], [82, 488, 'stair'],
     [46, 462, 'tank'], [72, 482, 'mast'], [58, 468, 'rebar'], [60, 490, 'tank']] },
-  { speed: 18, near: true, buildings: [[78, ROOF, '', '#7a4a3e'], [96, ROOF, '', '#8f6d3d'],
+  { near: true, buildings: [[78, ROOF, '', '#7a4a3e'], [96, ROOF, '', '#8f6d3d'],
     [68, ROOF, '', '#3d625f'], [88, ROOF, '', '#80505c'], [92, ROOF, '', '#52557a']] },
 ];
 
@@ -446,7 +447,7 @@ function drawRooftops() {
     const start = hidden ? -GAP - SIDES[0][0] : view.left, // that one is low enough to see over
       end = hidden ? W + GAP : view.right;
     const span = layer.buildings.reduce((sum, b) => sum + b[0], 0);
-    let x = -(clock * layer.speed % span);
+    let x = 0;
     while (x > start) x -= span;
     while (x < end) {
       for (const b of layer.buildings) {
@@ -744,9 +745,10 @@ function frame(now) {
       else if (rising() === tip.rising) tip.left = TIP_SECONDS;
     }
   }
+  if (!calm.matches) air += dt;
   if (frozen) frozen = Math.max(0, frozen - dt);
   else {
-    if (!calm.matches) clock += dt; // clouds, rooftops, tails
+    if (!calm.matches) clock += dt; // tails
     skyAt += Math.max(-dt / FADE_SECONDS, Math.min(dt / FADE_SECONDS, skyFor(score) - skyAt));
     if (state === 'over') afterDeath(dt);
   }
