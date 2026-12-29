@@ -430,6 +430,7 @@ const assert = require('assert');
     const angle = (a, j, b) => Math.abs(Math.atan2(a.y - j.y, a.x - j.x) - Math.atan2(b.y - j.y, b.x - j.x)) * 180 / Math.PI;
     const bend = v => Math.min(v, 360 - v);
     const brief = f => ({ ...f, elbow: bend(angle(f.p.shoulder, f.p.near.elbow, f.p.near.hand)),
+      otherElbow: bend(angle(f.p.shoulder, f.p.far.elbow, f.p.far.hand)),
       knee: bend(angle(f.p.nearLeg.top, f.p.nearLeg.knee, f.p.nearLeg.foot)) });
     rest(); const idle = film(1).map(brief);
     state = 'play'; kite.y = 200; held = true; const pull = film(1.5).map(brief);
@@ -441,14 +442,14 @@ const assert = require('assert');
   assert(acts.tall / 47 > 1.4 && acts.tall / 47 < 1.6, `about 1.5x the old 47: ${acts.tall.toFixed(1)}`);
   const mean = (list, key) => list.reduce((sum, f) => sum + f[key], 0) / list.length;
   const settled = { pull: acts.pull.slice(40), release: acts.release.slice(40) };
-  assert(mean(settled.release, 'elbow') > 170 && mean(settled.pull, 'elbow') < 130, 'elbows bend to pull, stretch straight to reach');
-  // Bold enough to read when the flyer is 49 pixels tall.
+  assert(mean(settled.release, 'elbow') > 160 && mean(settled.release, 'otherElbow') > 160 && mean(settled.pull, 'elbow') < 110, 'elbows bend to pull, straighten to let out');
   const lean = f => Math.atan2(f.p.shoulder.x - f.p.hip.x, f.p.hip.y - f.p.shoulder.y) * 180 / Math.PI;
   const leans = [acts.idle, settled.pull, settled.release].map(list => list.reduce((sum, f) => sum + lean(f), 0) / list.length);
-  assert(leans[1] < leans[0] - 25 && leans[2] > leans[0] + 20, `leans far back to pull, forward to reach: ${leans.map(v => v.toFixed(0))}`);
-  const reachOf = list => list.reduce((sum, f) => sum + f.p.near.hand.x - f.p.shoulder.x, 0) / list.length;
-  assert(reachOf(settled.release) > reachOf(settled.pull) + 10, 'arms drawn in to pull, stretched out to reach');
-  assert(mean(acts.idle, 'knee') < 175 && mean(settled.pull, 'knee') < mean(acts.idle, 'knee') - 5, 'knees bend, more when pulling');
+  assert(leans[1] < leans[0] - 10 && leans[1] > leans[0] - 22 && Math.abs(leans[2] - leans[0]) < 6, `upper body leans back a little to pull: ${leans.map(v => v.toFixed(0))}`);
+  const range = pick => { const v = [...acts.idle, ...acts.pull, ...acts.release].map(f => pick(f.p)); return Math.max(...v) - Math.min(...v); };
+  assert(range(p => p.hip.x) < 1.5 && range(p => p.hip.y) < 2, 'hips almost still');
+  for (const leg of ['nearLeg', 'farLeg']) assert(range(p => p[leg].foot.x) + range(p => p[leg].foot.y) < 0.01, 'feet planted');
+  assert(mean(acts.idle, 'knee') < 175, 'knees bent');
   for (const hand of ['near', 'far']) {
     const back = settled.pull.map(f => acts.grip.x - f.p[hand].hand.x);
     assert(Math.max(...back) > 8 && Math.min(...back) < 1, 'short tugs toward the chest');
