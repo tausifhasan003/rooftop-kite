@@ -606,6 +606,38 @@ const assert = require('assert');
     await screen.close();
   }
   assert(results.every(r => r === results[0]), 'the same game on every screen');
+  // Wide-screen scenery: there, faint, and never a single changed pixel inside the playing area.
+  for (const [width, height] of [[390, 844], [820, 1180], [1180, 820], [1920, 1080]]) {
+    const wide = await browser.newPage({ viewport: { width, height } });
+    wide.on('pageerror', e => errors.push(e.message));
+    await wide.goto('file://' + __dirname + '/index.html');
+    const changed = await wide.evaluate(() => {
+      frame = () => {}; reset();
+      const realAside = drawAside, realRoof = drawOnRoof, out = { play: 0, beside: 0, strongest: 0 };
+      for (const [at, time] of [[0, 0], [1, 40], [2, 95]]) {
+        skyAt = at; clock = time;
+        draw(); const a = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        drawAside = drawOnRoof = () => {};
+        draw(); const b = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        drawAside = realAside; drawOnRoof = realRoof;
+        for (let i = 0; i < a.length; i += 4) {
+          const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+          if (!d) continue;
+          const x = (i / 4 % canvas.width - offX) / scale;
+          out[x >= 0 && x < W ? 'play' : 'beside']++; out.strongest = Math.max(out.strongest, d);
+        }
+      }
+      return out;
+    });
+    assert.strictEqual(changed.play, 0, `${width}x${height}: scenery stays out of the playing area`);
+    // Reduced motion: the real loop paints the same waiting screen again and again.
+    await wide.reload(); await wide.emulateMedia({ reducedMotion: 'reduce' }); await wide.waitForTimeout(400);
+    const before = await wide.evaluate(() => canvas.toDataURL()); await wide.waitForTimeout(250);
+    assert(await wide.evaluate(old => canvas.toDataURL() === old, before), `${width}x${height}: birds and all hold still`);
+    if (width > height) assert(changed.beside > 2000 && changed.strongest < 170, `${width}x${height}: ${JSON.stringify(changed)}`);
+    await wide.close();
+  }
+
   const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });
   await big.goto('file://' + __dirname + '/index.html');
   assert(await big.evaluate(() => canvas.width * canvas.height < 4.1e6 && canvas.width >= innerWidth), 'big monitors: pixels capped');

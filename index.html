@@ -151,6 +151,7 @@ function resize() {
   offY = canvas.height - H * scale; // spare height is sky, so strings still reach the ground
   view.left = -offX / scale; view.right = W - view.left; view.top = -offY / scale;
   cssPx = dpr / scale;
+  scatterStars();
 }
 
 function line(x1, y1, x2, y2, color) {
@@ -240,6 +241,71 @@ function drawClouds() {
   }
 }
 
+// Extra scenery for wide screens, only ever beside the playing area: 0 inside it, 1 well clear.
+const aside = x => Math.max(0, Math.min(1, ((x < 0 ? -x : x - W) - 25) / 40));
+const PALE = 'rgb(255, 236, 220)';
+let stars; // one path, rebuilt with the screen size
+const moonAt = () => ({ x: Math.max(view.left / 2, view.left + 50), y: 105 });
+
+function scatterStars() {
+  const moon = moonAt();
+  stars = new Path2D();
+  for (let i = Math.floor(view.left / 13); i * 13 < view.right; i++) {
+    const roll = n => { const v = Math.sin(i * 127.1 + n * 311.7) * 43758.5453; return v - Math.floor(v); }; // same sky every time
+    const x = i * 13 + roll(1) * 13, y = view.top + 12 + roll(2) * (330 - view.top), size = 1.2 + roll(3) * 1.4;
+    if (aside(x) === 1 && Math.hypot(x - moon.x, y - moon.y) > 28) stars.rect(x, y, size, size);
+  }
+}
+
+// Flocks: [start x, y, speed].
+const FLOCKS = [[90, 235, 9], [420, 150, 12], [700, 290, 7]];
+
+function drawAside() {
+  if (view.left > -65) return; // phones have no room beside the play
+  const night = 1 - Math.min(1, Math.abs(skyAt - 1));
+  ctx.fillStyle = PALE;
+  ctx.globalAlpha = 0.12 + 0.43 * night; ctx.fill(stars);
+  const moon = moonAt();
+  ctx.globalAlpha = (0.22 + 0.4 * night) * aside(moon.x + 20);
+  ctx.beginPath(); ctx.arc(moon.x, moon.y, 20, 0, Math.PI * 2); ctx.fill();
+
+  ctx.strokeStyle = PALE; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+  const span = view.right - view.left + 120;
+  FLOCKS.forEach(([x0, y0, speed], flock) => {
+    const x = ((x0 + clock * speed) % span + span) % span + view.left - 60;
+    for (const [dx, dy] of [[0, 0], [-15, -7], [-17, 8], [-31, -13]]) {
+      ctx.globalAlpha = 0.3 * aside(x + dx);
+      if (!ctx.globalAlpha) continue;
+      const flap = 2.5 + 1.5 * Math.sin(clock * 5 + dx + flock), y = y0 + dy;
+      ctx.beginPath(); ctx.moveTo(x + dx - 6, y - flap); ctx.quadraticCurveTo(x + dx - 2, y - flap, x + dx, y);
+      ctx.quadraticCurveTo(x + dx + 2, y - flap, x + dx + 6, y - flap); ctx.stroke();
+    }
+  });
+  ctx.lineCap = 'butt'; ctx.globalAlpha = 1;
+}
+
+// People and tanks on the near roofs, one list per building: [distance along the roof, what].
+const ON_ROOFS = [[[24, 'tank'], [58, 'person']], [[30, 'person'], [44, 'child']], [[40, 'tank']],
+  [[22, 'sitting'], [66, 'tank']], [[34, 'person'], [70, 'tank']]];
+
+function drawOnRoof(x, what) {
+  const fade = aside(x);
+  if (!fade || x < view.left - 30 || x > view.right + 30) return;
+  ctx.globalAlpha = 0.6 * fade; ctx.fillStyle = '#2b2940';
+  ctx.beginPath();
+  if (what === 'tank') {
+    ctx.rect(x - 11, ROOF - 9, 3, 9); ctx.rect(x + 8, ROOF - 9, 3, 9);
+    ctx.roundRect(x - 14, ROOF - 32, 28, 23, 3); ctx.rect(x - 5, ROOF - 35, 10, 3);
+  } else {
+    const size = what === 'child' ? 0.7 : 1, up = what === 'sitting' ? 8 : 0;
+    const box = (dx, y, w, h, r) => ctx.roundRect(x + dx * size, ROOF - (y - up) * size, w * size, h * size, r);
+    ctx.moveTo(x + 4 * size, ROOF - (27 - up) * size); ctx.arc(x, ROOF - (27 - up) * size, 4 * size, 0, Math.PI * 2);
+    box(-4.5, 22, 9, 13, 3);
+    if (up) box(-1, 11, 12, 3.5, 1); else { box(-3.5, 10, 3, 10, 0); box(0.5, 10, 3, 10, 0); }
+  }
+  ctx.fill(); ctx.globalAlpha = 1;
+}
+
 // Rooftop layers, far to near. Buildings are [width, roof y, thing on the roof, color].
 // Every near roof sits exactly on ROOF, so its pale ledge is the line that ends the run.
 const LAYERS = [
@@ -288,7 +354,10 @@ function drawRooftops() {
     while (x > view.left) x -= span;
     while (x < view.right) {
       for (const b of layer.buildings) {
-        if (x < view.right && x + b[0] > view.left) drawBuilding(layer, x, b);
+        if (x < view.right && x + b[0] > view.left) {
+          if (layer.near) for (const [along, what] of ON_ROOFS[layer.buildings.indexOf(b)]) drawOnRoof(x + along, what);
+          drawBuilding(layer, x, b);
+        }
         x += b[0];
       }
     }
@@ -495,6 +564,7 @@ function draw() {
   const sky = ctx.createLinearGradient(0, view.top, 0, ROOF);
   skyColors(skyAt).forEach((color, i) => sky.addColorStop([0, 0.6, 1][i], color));
   ctx.fillStyle = sky; ctx.fillRect(view.left, view.top, view.right - view.left, H - view.top);
+  drawAside();
   drawClouds();
   drawRooftops();
 
