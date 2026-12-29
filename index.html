@@ -39,6 +39,14 @@ const EASY_SECONDS = 30, EASY_SLOW = 0.3, EASY_GAP = 0.5;
 const ease = t => Math.max(0, 1 - t / EASY_SECONDS);
 const speedFactor = t => (1 + SPEED_STEP * level(t)) * (1 - EASY_SLOW * ease(t));
 const gapFactor = t => (1 - GAP_STEP * level(t)) * (1 + EASY_GAP * ease(t));
+// From 50 cuts: a gusting wind on the rivals, uneven rival speeds and heavier gravity on my
+// kite, easing in over 20 cuts. From 100, half as much again. Below 50 none of it does anything.
+const HARD_FROM = 50, HARDER_FROM = 100, HARD_RAMP = 20;
+const WIND = 18, WIND_SECONDS = 9, SPEED_SPREAD = 0.1, EXTRA_GRAVITY = 0.12;
+const rampFrom = (n, start) => Math.max(0, Math.min(1, (n - start) / HARD_RAMP));
+const hardness = n => rampFrom(n, HARD_FROM) + 0.5 * rampFrom(n, HARDER_FROM);
+// Positive blows left, the way rivals fly, so they speed up; negative holds them back.
+const windAt = t => WIND * hardness(score) * Math.sin(2 * Math.PI * t / WIND_SECONDS);
 // Colour lessons, each shown once. left = seconds of play still to show; null = not yet seen.
 const TIP_SECONDS = 3;
 const TIPS = [
@@ -73,9 +81,12 @@ function reset() {
 function makeRival() {
   const amp = 40 + Math.random() * 50;
   const base = SKY_TOP + amp + Math.random() * (SKY_LOW - SKY_TOP - 2 * amp);
-  return { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
-           amp, w: 1.5 + Math.random() * 1.5,
-           t: Math.random() * 6, cut: false };
+  const r = { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
+              amp, w: 1.5 + Math.random() * 1.5,
+              t: Math.random() * 6, cut: false };
+  const hard = hardness(score); // no extra dice roll below 50, so the same games play out there
+  if (hard) r.vx *= 1 + SPEED_SPREAD * hard * (Math.random() * 2 - 1);
+  return r;
 }
 
 // Point where segments ab and cd cross, or null.
@@ -97,7 +108,7 @@ function step() {
   elapsed += DT;
   offFor = held ? 0 : offFor + DT;
   if (offFor >= REFILL) atTop = 0;
-  kite.vy = Math.max(-MAX_V, Math.min(MAX_V, kite.vy + (held ? -LIFT : GRAVITY) * DT));
+  kite.vy = Math.max(-MAX_V, Math.min(MAX_V, kite.vy + (held ? -LIFT : GRAVITY * (1 + EXTRA_GRAVITY * hardness(score))) * DT));
   kite.y += kite.vy * DT;
   if (kite.y < TOP) { kite.y = TOP; kite.vy = 0; if (held) atTop += DT; }
   if (kite.y > ROOF) { state = 'over'; return; }
@@ -105,8 +116,9 @@ function step() {
   spawnIn -= DT;
   if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed); }
 
+  const wind = windAt(elapsed);
   for (const r of rivals) {
-    r.x -= r.vx * DT;
+    r.x -= (r.vx + wind) * DT; // the kite and its string together, so cuts match the picture
     if (r.cut) { tumble(r, DT); continue; }
     r.t += DT;
     r.y = r.base + r.amp * Math.sin(r.w * r.t);
@@ -811,6 +823,26 @@ function drawTag(up, lines, boxes) {
   }
 }
 
+// The wind, as streaks blowing the way it pushes, longer and clearer in a stronger gust.
+// With reduced motion they stay put and only the way their arrowheads point changes.
+const STREAKS = [[30, 130], [210, 175], [120, 245], [300, 300], [60, 365], [240, 425]];
+function drawWind() {
+  const wind = windAt(elapsed), hard = hardness(score);
+  if (!hard) return;
+  const gust = calm.matches ? 0.7 : Math.abs(wind) / (WIND * hard), way = wind < 0 ? 1 : -1;
+  const drift = calm.matches ? 0 : 150 * Math.cos(2 * Math.PI * elapsed / WIND_SECONDS);
+  const long = 14 + 20 * gust * Math.min(1, hard);
+  ctx.strokeStyle = `rgba(255, 255, 255, ${(0.25 + 0.4 * gust) * Math.min(1, 3 * hard)})`;
+  ctx.lineWidth = 2; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const [x0, y] of STREAKS) {
+    const x = ((x0 + drift) % W + W) % W, tip = x + way * long / 2;
+    ctx.moveTo(x - long / 2, y); ctx.lineTo(x + long / 2, y);
+    ctx.moveTo(tip - way * 5, y - 4); ctx.lineTo(tip, y); ctx.lineTo(tip - way * 5, y + 4);
+  }
+  ctx.stroke();
+}
+
 const visibility = r => Math.max(0, Math.min(1, (W + 14 - r.x) / 24, (r.x + 180) / 60));
 
 function draw() {
@@ -823,6 +855,7 @@ function draw() {
   ctx.fillStyle = sky; ctx.fillRect(view.left, view.top, view.right - view.left, H - view.top);
   drawAside();
   drawClouds();
+  drawWind();
   drawRooftops();
   drawSides();
 

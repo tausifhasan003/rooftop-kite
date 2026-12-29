@@ -462,6 +462,99 @@ const assert = require('assert');
     return stuck;
   }), [], 'every fastest rival can be beaten from any position');
 
+  // From 50 cuts: wind, uneven rivals and heavier gravity, eased in; half as much again from 100.
+  const hard = await page.evaluate(() => {
+    const by = Array.from({ length: 201 }, (_, n) => hardness(n));
+    const random = Math.random;
+    const at = n => {
+      let rolls = 0; Math.random = () => (rolls++, 0.9);
+      reset(); state = 'play'; score = n; elapsed = WIND_SECONDS / 4 - DT; spawnIn = 0; held = false; atTop = 0; offFor = 0;
+      step();
+      const made = rolls, vx = rivals[0].vx, from = rivals[0].x, gravity = kite.vy / DT;
+      elapsed = WIND_SECONDS / 4 - DT; step();
+      const moved = (from - rivals[0].x) / DT;
+      Math.random = random;
+      return { rolls: made, vx, gravity, pushed: moved - vx };
+    };
+    const out = { flat: by.slice(0, 51).every(h => h === 0), steps: Math.max(...by.slice(1).map((h, i) => h - by[i])),
+                  rising: by.every((h, i) => !i || h >= by[i - 1]), marks: [by[70], by[100], by[120], by[200]],
+                  calm: [at(0), at(49), at(50)], windy: at(70), windier: at(120) };
+    reset();
+    return out;
+  });
+  assert(hard.flat && hard.rising && hard.steps <= 0.051, 'nothing below 50, then little by little');
+  assert.deepStrictEqual(hard.marks, [1, 1, 1.5, 1.5]);
+  for (const c of hard.calm) assert.deepStrictEqual([c.rolls, c.vx, c.gravity, +c.pushed.toFixed(6)], [hard.calm[0].rolls, hard.calm[0].vx, hard.calm[0].gravity, 0], 'as before up to 50');
+  assert(Math.abs(hard.calm[0].gravity - 700) < 1e-9, `gravity ${hard.calm[0].gravity}`);
+  const near = (a, b) => assert(Math.abs(a - b) < 0.01, `${a} should be ${b}`);
+  for (const [got, h] of [[hard.windy, 1], [hard.windier, 1.5]]) {
+    near(got.gravity, 700 * (1 + 0.12 * h));
+    near(got.vx, hard.calm[0].vx * (1 + 0.1 * h * 0.8)); // a roll of 0.9 is 0.8 of the way up
+    near(got.pushed, 18 * h);
+  }
+
+  // Still beatable at full strength: fastest rivals, at different points of the gust.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stuck = [];
+    for (let n = 1; n <= 40; n++) {
+      for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
+        reset(); reseed(n * 7919); state = 'play'; score = 150; elapsed = 120 + n % 9; spawnIn = 1e9;
+        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * (1 + 0.1 * 1.5);
+        rivals.push(r); kite.y = y; kite.vy = vy;
+        if (!survives(8)) stuck.push({ n, y, vy });
+      }
+    }
+    return stuck;
+  }), [], 'every rival can still be beaten in the strongest wind');
+  // And in ordinary play at full strength, rivals arriving as they do, for a minute.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stuck = [];
+    for (let n = 1; n <= 12; n++) {
+      reset(); reseed(n * 104729); state = 'play'; score = 150; elapsed = 130;
+      if (!survives(60)) stuck.push(n);
+    }
+    return stuck;
+  }), [], 'a minute of the hardest play can be survived');
+
+  // The same speeds whatever the screen's refresh rate.
+  const rates = [];
+  for (const hz of [60, 144, 165]) {
+    const timed = await browser.newPage();
+    timed.on('pageerror', e => errors.push(e.message));
+    await timed.goto('file://' + __dirname + '/index.html');
+    rates.push(await timed.evaluate(async hz => {
+      const real = frame; requestAnimationFrame = () => 0; frame = () => {};
+      await new Promise(done => setTimeout(done, 100));
+      reset(); state = 'play'; score = 130; elapsed = 130; spawnIn = 1e9; kite.y = 400; kite.vy = 0;
+      rivals.push({ x: 1500, base: 250, y: 250, vy: 0, vx: 100, amp: 60, w: 2, t: 0, cut: false });
+      held = false; acc = DT / 2; last = 0;
+      let now = 0;
+      const run = seconds => { for (let i = 0; i < seconds * hz; i++) real(now += 1000 / hz); };
+      held = true; run(1); const up = kite.y; held = false; run(1); const down = kite.y; held = true; run(3);
+      return [up, down, rivals[0].x, rivals[0].y, elapsed];
+    }, hz));
+    await timed.close();
+  }
+  for (const other of rates.slice(1)) other.forEach((v, i) => assert(Math.abs(v - rates[0][i]) < 1e-6, `same at every refresh rate: ${JSON.stringify(rates)}`));
+
+  // A windy sky shows it; with reduced motion the sign stays in place.
+  const sign = () => page.evaluate(() => {
+    const move = ctx.moveTo;
+    const at = (n, t) => {
+      reset(); score = n; elapsed = t; const marks = [];
+      ctx.moveTo = (x, y) => marks.push([+x.toFixed(1), y]);
+      drawWind(); ctx.moveTo = move;
+      return marks;
+    };
+    const out = { none: [at(0, 2).length, at(50, 2).length], some: at(80, 2).length, later: JSON.stringify(at(80, 2)) !== JSON.stringify(at(80, 2.5)) };
+    reset();
+    return out;
+  });
+  assert.deepStrictEqual(await sign(), { none: [0, 0], some: 12, later: true });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepStrictEqual(await sign(), { none: [0, 0], some: 12, later: false });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
   // The awkward cases at top speed: extreme heights, alone and in pairs at the shortest gap.
   assert.deepStrictEqual(await page.evaluate(() => {
     const speed = 90 * speedFactor(RAMP_END), gap = 1.9 * gapFactor(RAMP_END);
