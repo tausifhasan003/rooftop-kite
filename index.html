@@ -119,6 +119,10 @@ function tumble(k, dt) {
   k.spin = (k.spin || 0) + 14 * dt;
 }
 
+// Reduced motion: only the kites, their strings and changes of pose or colour are left.
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const spinOf = k => calm.matches ? 0 : k.spin || 0;
+
 // What still moves once the run is over. Cosmetic only.
 function afterDeath(dt) {
   for (const r of rivals) if (r.cut) { r.x -= r.vx * dt; tumble(r, dt); }
@@ -126,7 +130,7 @@ function afterDeath(dt) {
   if (hit) { kite.x -= 70 * dt; tumble(kite, dt); }
   else { // hit the roof line: sway down and off the screen
     kite.y += 110 * dt;
-    kite.x = KITE_X + 25 * Math.sin((kite.y - ROOF) / 12);
+    if (!calm.matches) kite.x = KITE_X + 25 * Math.sin((kite.y - ROOF) / 12);
   }
 }
 
@@ -297,7 +301,6 @@ const TUG = 8, TUG_SECONDS = 0.4; // px each hand pulls; time for one pull by ea
 // pose: 0 relaxed, 1 pulling. cheer: seconds of jump left. slump: 0 upright, 1 dejected.
 const flyer = { pose: 0, phase: 0, spool: 0, cheer: 0, slump: 0, cuts: 0 };
 const CHEER_SECONDS = 0.35, HOP = 7;
-const calm = matchMedia('(prefers-reduced-motion: reduce)'); // then: no jump, and no easing
 
 // Reactions watch the game and never feed back into it. They run through the death freeze.
 function react(dt) {
@@ -313,6 +316,7 @@ const hopOf = () => calm.matches || state === 'over' || !flyer.cheer ? 0
 
 function animateFlyer(dt) {
   const pulling = held && state === 'play';
+  if (calm.matches) { flyer.pose = pulling ? 1 : 0; return; }
   flyer.pose += ((pulling ? 1 : 0) - flyer.pose) * Math.min(1, dt * 10);
   if (pulling) flyer.phase += dt / TUG_SECONDS * Math.PI * 2;
   else if (state === 'play') flyer.spool += dt * 12 * (1 - flyer.pose); // paying string out
@@ -429,7 +433,7 @@ function draw() {
     ctx.globalAlpha = visibility(r);
     if (r.cut) loose(r);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
-    drawKite(r, color, r.cut ? r.spin || 0 : tilt(r.vy), r.w * 4);
+    drawKite(r, color, r.cut ? spinOf(r) : tilt(r.vy), r.w * 4);
   }
   ctx.globalAlpha = 1;
   const up = state !== 'over' && rising();
@@ -437,11 +441,11 @@ function draw() {
   // Two white blinks in the last quarter second before the ceiling turns the kite blue.
   const warning = atTop - (CEILING_GRACE - FLASH);
   const blink = up && held && kite.y <= TOP && warning >= 0 && atTop < CEILING_GRACE
-    && Math.floor(warning / 0.07) % 2 === 0;
+    && (calm.matches || Math.floor(warning / 0.07) % 2 === 0);
   if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(kite); }
   else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
-  const angle = cutLoose ? kite.spin || 0
-    : state === 'over' && !hit ? Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
+  const angle = cutLoose ? spinOf(kite)
+    : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
 
   text(score, 45, 36);
@@ -501,7 +505,7 @@ function frame(now) {
   }
   if (frozen) frozen = Math.max(0, frozen - dt);
   else {
-    clock += dt;
+    if (!calm.matches) clock += dt; // clouds, rooftops, tails
     animateFlyer(dt);
     skyAt += Math.max(-dt / FADE_SECONDS, Math.min(dt / FADE_SECONDS, skyFor(score) - skyAt));
     if (state === 'over') afterDeath(dt);

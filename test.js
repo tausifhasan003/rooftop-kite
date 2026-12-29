@@ -506,6 +506,44 @@ const assert = require('assert');
   await page.keyboard.press('Space');
   assert.deepStrictEqual(await page.evaluate(() => [state, flyer.slump]), ['play', 0], 'restart at once');
 
+  // Reduced motion: scenery, tails, tugs, spool and tumbling hold still; the game itself still moves.
+  const moves = async reducedMotion => {
+    await page.emulateMedia({ reducedMotion });
+    await page.evaluate(() => { reset(); state = 'play'; spawnIn = 1e9; kite.y = 300; held = true; });
+    await page.waitForTimeout(100);
+    const look = () => page.evaluate(() => ({ clock, phase: flyer.phase, spool: flyer.spool, y: kite.y }));
+    const a = await look(); await page.waitForTimeout(200);
+    const b = await look();
+    await page.evaluate(() => { held = false; }); await page.waitForTimeout(300);
+    const c = await look();
+    return page.evaluate(([a, b, c]) => {
+      // Angles kites are drawn at, and colours of mine, in set situations.
+      const drawn = () => {
+        const list = [], paint = drawKite;
+        drawKite = (k, colour, angle) => { list.push([+angle.toFixed(3), colour]); };
+        draw(); drawKite = paint;
+        return list;
+      };
+      reset(); state = 'over'; hit = { x: 100, y: 400 }; kite.spin = 2; kite.vy = 0;
+      rivals.push({ x: 100, y: 300, vy: 0, w: 2, cut: true, spin: 3 });
+      const tumbling = drawn().map(d => d[0]);
+      reset(); state = 'over'; kite.y = ROOF + 30;
+      const flutter = drawn()[0][0]; afterDeath(0.2); const sway = +(kite.x - KITE_X).toFixed(3), fell = kite.y > ROOF + 40;
+      const warning = [0.26, 0.35, 0.42, 0.6].map(t => { reset(); state = 'play'; held = true; kite.y = TOP; atTop = t; return drawn()[0][1]; });
+      reset(); held = false;
+      return { scenery: b.clock - a.clock, tugs: b.phase - a.phase, spool: c.spool - b.spool, kiteMoved: b.y !== a.y, tumbling, flutter, sway, fell, warning };
+    }, [a, b, c]);
+  };
+  const normal = await moves('no-preference');
+  for (const key of ['scenery', 'tugs', 'spool']) assert(normal[key] > 0, `${key} moves normally`);
+  assert.deepStrictEqual(normal.tumbling, [3, 2], 'cut kites spin normally');
+  assert(normal.sway !== 0 && normal.flutter !== 0, 'flutters normally');
+  assert.deepStrictEqual(await moves('reduce'), {
+    scenery: 0, tugs: 0, spool: 0, kiteMoved: true, tumbling: [0, 0], flutter: 0, sway: 0, fell: true,
+    warning: ['#ffffff', '#ffffff', '#ffffff', '#4fc3f7'], // steady, not blinking
+  }, 'reduced motion');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
   // Every screen: filled edge to edge, nothing stretched, same game, readable text.
   const SCREENS = [[390, 844], [820, 1180], [1180, 820], [800, 450], [1920, 1080]];
   const results = [];
