@@ -253,7 +253,42 @@ const assert = require('assert');
   assert(new Set(fallingSteps.map(s => Math.sign(s.bow))).size > 1 || Math.max(...fallingSteps.map(s => Math.abs(s.bow))) > 25, `sags and whips: ${fallingSteps.map(s => s.bow)}`);
   assert(slack.steps.slice(4).every(s => s.behind[0] > 0 && s.behind[1] < 0 && s.tied < 1e-6 && s.long <= 131) && slack.steps.some(s => s.ripple > 1), `the kite's piece trails behind it: ${seen}`);
   assert(slack.crossedMine > 0 && JSON.stringify(slack.after) === '["play",1,0]' && slack.cleared === 0, `a falling string cuts nothing: ${seen}`);
+  // No two falls are alike. Each is rolled apart from the game's own dice, and leans with a gust.
+  const rollFalls = () => strings.evaluate(() => {
+    frame = () => {};
+    const dice = Math.random;
+    let used = 0;
+    const roll = (level, t) => {
+      reset(); state = 'play'; storm = level; windTime = t;
+      Math.random = () => { used++; return dice(); };
+      const rolled = Array.from({ length: 300 }, () => {
+        dropped = [];
+        const r = { x: 200, base: 250, y: 250, vy: 0, vx: 60, amp: 0, w: 2, t: 0, cut: true };
+        breakString(r, along(anchorOf(r), r, sagOf(0), 100)[60]);
+        const d = dropped[0], at = age => { d.age = age; return fallingPiece(d); };
+        const start = at(0)[20], line = at(0.5), end = at(0.9)[20], a = line[0], b = line[20];
+        const bow = line.reduce((most, q) => { const v = ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)) / Math.hypot(b.x - a.x, b.y - a.y);
+          return Math.abs(v) > Math.abs(most) ? v : most; }, 0);
+        return { side: end.x - start.x, drop: end.y - start.y, bow, shape: JSON.stringify(line) };
+      });
+      Math.random = dice;
+      return rolled;
+    };
+    return { calm: roll(0, 0), left: roll(2, 3), right: roll(2, 9), used };
+  });
+  const rolls = await rollFalls();
+  const range = (list, key) => [Math.min(...list.map(key)), Math.max(...list.map(key))];
+  const lefts = rolls.calm.filter(f => f.side < 0).length, side = range(rolls.calm, f => Math.abs(f.side)), drop = range(rolls.calm, f => f.drop), deep = range(rolls.calm, f => Math.abs(f.bow));
+  const measured = JSON.stringify({ lefts, side, drop, deep, left: range(rolls.left, f => f.side), right: range(rolls.right, f => f.side), used: rolls.used });
+  assert(lefts > 110 && lefts < 190 && new Set(rolls.calm.map(f => f.shape)).size === 300, `swings both ways, no two alike: ${measured}`);
+  assert(side[0] > 10 && side[1] < 55 && side[1] - side[0] > 35 && drop[0] > 175 && drop[1] < 325 && drop[1] - drop[0] > 110, `swing and fall speed vary within limits: ${measured}`);
+  assert(deep[0] > 8 && deep[1] < 90 && deep[1] - deep[0] > 25, `depth and whip vary within limits: ${measured}`);
+  assert(rolls.left.every(f => f.side < -60) && rolls.right.every(f => f.side > 60), `leans with the gust: ${measured}`);
+  assert.strictEqual(rolls.used, 0, 'none of the game\'s own dice');
+
   await strings.emulateMedia({ reducedMotion: 'reduce' });
+  const unmoved = await rollFalls();
+  assert([...unmoved.calm, ...unmoved.left, ...unmoved.right].every(f => f.side === 0 && f.drop === 0), 'reduced motion: no swing, fall or lean');
   const hush = await slice();
   const kept = hush.steps.filter(s => s.shape);
   assert(new Set(kept.map(s => s.shape)).size === 1 && kept[8].alpha < kept[0].alpha, 'reduced motion: it stays put and fades');

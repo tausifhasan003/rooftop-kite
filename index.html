@@ -149,14 +149,17 @@ function crossing(r) {
 
 // A cut string parts where it was crossed. Looks only: neither piece is a rival's string any
 // more, so it can't cut or be cut.
-const DROP_SECONDS = 1, TRAIL_MAX = 130;
+const DROP_SECONDS = 1, TRAIL_MAX = 130, GUST_LEAN = 70; // px a full gust carries a falling end
 let dropped = []; // the pieces still tied to their reels, falling
 function breakString(r, p) { // called at the cut, from the very curve that was drawn
   const a = anchorOf(r), c = bend(a, r, sagOf(r.vy)), curve = along(a, r, sagOf(r.vy), 100);
   const gap = q => Math.hypot(q.x - p.x, q.y - p.y);
   const at = curve.reduce((best, q, i) => gap(q) < gap(curve[best]) ? i : best, 0);
+  // Each fall is rolled from the looks' own dice. In a gust it always swings downwind.
+  const lean = wind() * byStorm(LEAN), side = Math.sign(lean) || (flair(0, 1) < 0.5 ? -1 : 1);
+  const look = { side, lean, swing: flair(12, 60), depth: flair(50, 110), whip: flair(10, 30), rate: flair(11, 17), drop: flair(220, 400) };
   dropped.push({ a, c: { x: a.x + (c.x - a.x) * at / 100, y: a.y + (c.y - a.y) * at / 100 }, end: curve[at],
-                 color: r.vy < 0 ? '#ff5a4f' : '#c9d0da', alpha: visibility(r), drift: wind() * byStorm(DRIFT), age: 0 });
+                 color: r.vy < 0 ? '#ff5a4f' : '#c9d0da', alpha: visibility(r), ...look, age: 0 });
   // The other piece, from the kite down to the break, as offsets from the kite.
   r.tied = Array.from({ length: 11 }, (_, i) => {
     const q = curve[Math.round(100 - (100 - at) * i / 10)];
@@ -168,16 +171,17 @@ function ageStrings(dt) {
   dropped = dropped.filter(d => d.age < DROP_SECONDS - DT / 2);
 }
 
-// The piece on the reel goes slack: its end drops, it sags and whips a little. With reduced
-// motion it stays where it was and only fades.
+// The piece on the reel goes slack: its end drops, it bellies to one side and whips. With
+// reduced motion it stays where it was and only fades.
 function fallingPiece(d) {
   const s = calm.matches ? 0 : d.age, { a, c, end } = d;
-  const e = { x: end.x + d.drift * s, y: end.y + 300 * s * s };
-  const sag = 90 * Math.min(1, 2 * s), whip = 24 * (1 - s) * Math.min(1, 6 * s);
-  const cx = c.x + (e.x - end.x) / 2, cy = c.y + (e.y - end.y) / 2 + sag;
+  const e = { x: end.x + (d.side * d.swing + d.lean * GUST_LEAN) * s, y: end.y + d.drop * s * s };
+  const slack = Math.min(1, 2 * s), whip = d.side * d.whip * (1 - s) * Math.min(1, 6 * s);
   const len = Math.hypot(e.x - a.x, e.y - a.y) || 1, nx = (a.y - e.y) / len, ny = (e.x - a.x) / len;
+  const belly = d.side * d.depth * slack;
+  const cx = c.x + (e.x - end.x) / 2 + nx * belly + d.lean * 30 * slack, cy = c.y + (e.y - end.y) / 2 + ny * belly + 30 * slack;
   const pull = (from, wave) => ({ x: from.x + (cx - from.x) * 2 / 3 + nx * wave, y: from.y + (cy - from.y) * 2 / 3 + ny * wave });
-  const c1 = pull(a, whip * Math.sin(14 * s)), c2 = pull(e, whip * Math.sin(14 * s - 2));
+  const c1 = pull(a, whip * Math.sin(d.rate * s)), c2 = pull(e, whip * Math.sin(d.rate * s - 2));
   return Array.from({ length: 21 }, (_, i) => {
     const t = i / 20, u = 1 - t, w = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
     return { x: w[0] * a.x + w[1] * c1.x + w[2] * c2.x + w[3] * e.x, y: w[0] * a.y + w[1] * c1.y + w[2] * c2.y + w[3] * e.y };
@@ -190,7 +194,7 @@ function trail(r, p) { // p: where the cut kite is drawn
   const far = r.tied[10], long = Math.min(TRAIL_MAX, Math.max(40, Math.hypot(far.x, far.y)));
   const speed = Math.hypot(r.vx, 180), bx = r.vx / speed, by = -180 / speed;
   return r.tied.map((o, i) => {
-    const f = i / 10, wave = calm.matches ? 0 : 7 * f * Math.sin(11 * s - 5 * f);
+    const f = i / 10, wave = calm.matches ? 0 : (r.fall ? r.fall.ripple : 0) * f * Math.sin(11 * s - 5 * f);
     return { x: p.x + o.x + (bx * long * f - by * wave - o.x) * ease, y: p.y + o.y + (by * long * f + bx * wave - o.y) * ease };
   });
 }
@@ -249,7 +253,8 @@ const flair = (a, b) => a + (flairSeed = flairSeed * 16807 % 2147483647) / 21474
 function falling(k) {
   if (calm.matches || !k.spin) return { x: k.x, y: k.y, angle: 0 };
   const f = k.fall || (k.fall = { swing: flair(10, 24), rate: flair(3.5, 6.5), phase: flair(0, 7), drift: flair(-25, 25),
-                                  turn: (flair(0, 1) < 0.5 ? -1 : 1) * flair(1.5, 7), rock: flair(0.4, 1.1), lift: flair(3, 10) });
+                                  turn: (flair(0, 1) < 0.5 ? -1 : 1) * flair(1.5, 7), rock: flair(0.4, 1.1), lift: flair(3, 10),
+                                  ripple: (flair(0, 1) < 0.5 ? -1 : 1) * flair(4, 10) });
   const t = k.spin / 14, ease = Math.min(1, t * 3); // t: seconds it has been falling
   const beat = f.rate * t + f.phase, swing = Math.sin(beat);
   return { x: k.x + ease * f.swing * (swing - Math.sin(f.phase)) + f.drift * t,
