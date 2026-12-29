@@ -117,6 +117,13 @@ const assert = require('assert');
   const at = () => page.evaluate(() => [state, kite.x, kite.y, clock]);
 
   await page.evaluate(() => reset());
+  const named = async () => { const said = await shown(); return ['Chader Ghuri', 'Rooftop Kite Fight'].filter(line => said.includes(line)).length; };
+  assert.strictEqual(await page.title(), 'Chader Ghuri: Rooftop Kite Fight', 'name in the tab');
+  assert((await page.getAttribute('meta[name="claude:search"]', 'content')).startsWith('Chader Ghuri: Rooftop Kite Fight is'), 'name in the description');
+  assert.strictEqual(await named(), 2, 'name on the start screen');
+  await page.evaluate(() => { state = 'play'; });
+  assert.strictEqual(await named(), 0, 'name gone in play');
+  await page.evaluate(() => reset());
   for (const line of ['Click, tap or hold Space', 'to be rising when strings cross']) assert((await shown()).includes(line), 'hint before the first run');
 
   await die(true, 70, 0, 1); // held too long at the top
@@ -606,6 +613,7 @@ const assert = require('assert');
           const left = (x - m.width / 2) * t.a + t.e, right = (x + m.width / 2) * t.a + t.e;
           const top = (y - m.actualBoundingBoxAscent) * t.d + t.f, bottom = (y + m.actualBoundingBoxDescent) * t.d + t.f;
           if (left < 0 || right > canvas.width || top < 0 || bottom > canvas.height) problems.push(`${name}: "${s}" runs off screen`);
+          if (m.width > W) problems.push(`${name}: "${s}" is wider than the playing area`);
           for (const b of boxes) if (top < b.bottom && bottom > b.top) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
           const { skull } = flyerPose(), reach = 14 * scale;
           if (left < offX + skull.x * scale + reach && bottom > offY + skull.y * scale - reach) problems.push(`${name}: "${s}" touches the flyer`);
