@@ -211,6 +211,21 @@ const assert = require('assert');
   assert.deepStrictEqual(tags.which, ['\u25b2 CUT', '\u25bc DANGER', '\u25b2 CUT', '', '', '', '']);
   assert(tags.covered === 0 && tags.shown > 0.98 * tags.looked, `words clear of strings and kites: ${JSON.stringify(tags)}`);
   console.log(`colour words shown ${tags.shown}/${tags.looked}`);
+  // From a best of 10, the start hint and the cut message go too.
+  const help = await words.evaluate(() => {
+    const said = () => {
+      const list = [], fill = ctx.fillText;
+      ctx.fillText = function (s) { list.push(String(s)); fill.apply(this, arguments); };
+      draw(); ctx.fillText = fill; return list.filter(s => /CUT|DANGER|Click|rising when|Cut!/.test(s));
+    };
+    return [9, 10, 250].map(record => {
+      reset(); best = record; const ready = said();
+      state = 'play'; held = true; kite.vy = -100; score = 1; note = { x: 100, y: 400, left: 1 };
+      return [ready, said().sort()];
+    });
+  });
+  const hint = ['Click, tap or hold Space', 'to be rising when strings cross'];
+  assert.deepStrictEqual(help, [[hint, ['Cut! You were rising', '\u25b2 CUT']], [[], []], [[], []]]);
   await words.close();
 
   await die(true, 70, 0, 1); // held too long at the top

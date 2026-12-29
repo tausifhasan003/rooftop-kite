@@ -757,7 +757,7 @@ function text(s, y, size, color = '#fff', x = W / 2) {
 
 // Rivals fade in at the edge of play and out once their string is past my hand, so a
 // wide screen neither shows them early nor has them pop in and out.
-// Newcomers, with a best under this, get words for what the colours mean.
+// Newcomers, with a best under this, get the colour words, the start hint and the cut message.
 const NEWCOMER_BEST = 10;
 // Spots for those words, from my kite: x, middle y, and which way they run.
 const TAG_SPOTS = [[20, -4, 1], [10, -30, 1], [-20, -14, -1], [0, -36, 0], [56, -4, 1], [-60, -30, -1]];
@@ -840,7 +840,7 @@ function draw() {
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
 
   let noteBox = null;
-  if (note && state === 'play') {
+  if (note && state === 'play' && best < NEWCOMER_BEST) {
     // Neither string runs level with the crossing: go left of it, or right if the edge is near.
     const words = 'Cut! You were rising', size = Math.max(15, MIN_TEXT * cssPx);
     ctx.font = `bold ${size}px system-ui, sans-serif`;
@@ -868,8 +868,10 @@ function draw() {
   if (state === 'ready') {
     text('Chader Ghuri', 140, 34); // two lines, or it would be wider than a phone
     text('Rooftop Kite Fight', 170, 20);
-    text('Click, tap or hold Space', 518, 18);
-    text('to be rising when strings cross', 542, 18);
+    if (best < NEWCOMER_BEST) {
+      text('Click, tap or hold Space', 518, 18);
+      text('to be rising when strings cross', 542, 18);
+    }
   }
   if (state === 'over') {
     if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }
