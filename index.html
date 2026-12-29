@@ -757,6 +757,46 @@ function text(s, y, size, color = '#fff', x = W / 2) {
 
 // Rivals fade in at the edge of play and out once their string is past my hand, so a
 // wide screen neither shows them early nor has them pop in and out.
+// Newcomers, with a best under this, get words for what the colours mean.
+const NEWCOMER_BEST = 10;
+// Spots for those words, from my kite: x, middle y, and which way they run.
+const TAG_SPOTS = [[20, -4, 1], [10, -30, 1], [-20, -14, -1], [0, -36, 0], [56, -4, 1], [-60, -30, -1]];
+let tagSpot = 0;
+
+// Whether the straight line ab comes within pad of the box.
+function touches(a, b, box, pad) {
+  const l = box.left - pad, r = box.right + pad, t = box.top - pad, u = box.bottom + pad;
+  const inside = p => p.x >= l && p.x <= r && p.y >= t && p.y <= u;
+  const c = [{ x: l, y: t }, { x: r, y: t }, { x: r, y: u }, { x: l, y: u }];
+  return inside(a) || inside(b) || c.some((p, i) => intersect(a, b, p, c[(i + 1) % 4]));
+}
+
+// A kite's body and tail, and its string while it has one, as [from, to, clearance].
+function outline(k, angle, anchor) {
+  const along = d => ({ x: k.x - d * Math.sin(angle), y: k.y + d * Math.cos(angle) });
+  const parts = [[along(-6), along(6), 15], [along(18), along(62), 10]];
+  parts.push([anchor || { x: k.x - 14, y: k.y + 42 }, k, 9]); // cut: the loose end. Strings bow up to 7px
+  return parts;
+}
+
+// Words for my kite's colour, in the first spot that covers no string, kite or other words.
+// They stay there until something needs the space, and are left out if nowhere is clear.
+function drawTag(up, lines, boxes) {
+  const words = up ? '\u25b2 CUT' : '\u25bc DANGER', size = Math.max(14, MIN_TEXT * cssPx);
+  ctx.font = `bold ${size}px system-ui, sans-serif`;
+  const width = ctx.measureText(words).width;
+  for (const i of [tagSpot, ...TAG_SPOTS.keys()]) {
+    const [dx, dy, side] = TAG_SPOTS[i], x = kite.x + dx + side * width / 2, mid = kite.y + dy;
+    const box = { left: x - width / 2 - 2, right: x + width / 2 + 2, top: mid - size / 2 - 2, bottom: mid + size / 2 + 2 };
+    if (box.left < view.left || box.right > view.right || box.top < view.top) continue;
+    if (lines.some(([a, b, pad]) => touches(a, b, box, pad))) continue;
+    if (boxes.some(o => box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top)) continue;
+    tagSpot = i;
+    text(words, mid + size * 0.36, size, up ? '#ffd23f' : '#4fc3f7', x);
+    return;
+  }
+}
+
 const visibility = r => Math.max(0, Math.min(1, (W + 14 - r.x) / 24, (r.x + 180) / 60));
 
 function draw() {
@@ -799,13 +839,25 @@ function draw() {
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
 
+  let noteBox = null;
   if (note && state === 'play') {
     // Neither string runs level with the crossing: go left of it, or right if the edge is near.
     const words = 'Cut! You were rising', size = Math.max(15, MIN_TEXT * cssPx);
     ctx.font = `bold ${size}px system-ui, sans-serif`;
     const width = ctx.measureText(words).width;
     const x = note.x - 14 - width >= view.left + 4 ? note.x - 14 - width / 2 : Math.min(view.right - 4 - width / 2, note.x + 14 + width / 2);
-    text(words, Math.max(110, Math.min(520, note.y + size / 3)), size, '#ffd23f', x); // clear of the score and the flyer
+    const y = Math.max(110, Math.min(520, note.y + size / 3)); // clear of the score and the flyer
+    text(words, y, size, '#ffd23f', x);
+    noteBox = { left: x - width / 2, right: x + width / 2, top: y - size, bottom: y + size / 3 };
+  }
+  if (state === 'play' && best < NEWCOMER_BEST) {
+    const lines = outline(kite, tilt(kite.vy), ANCHOR);
+    for (const r of rivals) lines.push(...outline(r, r.cut ? spinOf(r) : tilt(r.vy), r.cut ? null : anchorOf(r)));
+    // Also clear of the score and the mute button.
+    const boxes = [{ left: W / 2 - 50, right: W / 2 + 50, top: view.top, bottom: 94 },
+                   { left: view.right - 56 * cssPx, right: view.right, top: view.top, bottom: view.top + 56 * cssPx }];
+    if (noteBox) boxes.push(noteBox);
+    drawTag(up, lines, boxes);
   }
   text(score, 45, 36);
   text(`Best: ${best}`, 68, 15);

@@ -159,6 +159,60 @@ const assert = require('assert');
   assert(await teller.evaluate(() => note === null && state === 'play'), 'gone after about a second');
   await teller.close();
 
+  // While someone's best is under 10, words beside the kite say what its colour means.
+  const words = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  words.on('pageerror', e => errors.push(e.message));
+  await words.goto('file://' + __dirname + '/index.html');
+  const tags = await words.evaluate(() => {
+    frame = () => {};
+    const said = () => {
+      const list = [], fill = ctx.fillText;
+      ctx.fillText = function (s) { if (/CUT|DANGER/.test(s)) list.push(String(s)); fill.apply(this, arguments); };
+      draw(); ctx.fillText = fill; return list.join();
+    };
+    const look = (now, rise, record) => { reset(); state = now; held = rise; best = record; kite.vy = rise ? -100 : 100; return said(); };
+    const which = [look('play', true, 0), look('play', false, 0), look('play', true, 9), look('play', true, 10), look('play', false, 10), look('ready', false, 0), look('over', false, 0)];
+
+    // Over many games, against what is really drawn: never on a string or a kite.
+    let seed = 99; Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const paintString = string, paintKite = drawKite, fill = ctx.fillText;
+    let points, box;
+    string = (a, b, sag, color, width) => {
+      const c = bend(a, b, sag);
+      for (let i = 0; i <= 300; i++) { const t = i / 300, u = 1 - t; points.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y }); }
+      paintString(a, b, sag, color, width);
+    };
+    drawKite = (k, color, angle, phase) => {
+      const at = (x, y) => points.push({ x: k.x + x * Math.cos(angle) - y * Math.sin(angle), y: k.y + x * Math.sin(angle) + y * Math.cos(angle) });
+      for (let y = -18; y <= 18; y += 2) { const half = 14 * (1 - Math.abs(y) / 18); for (let x = -half; x <= half; x += 3.5) at(x, y); }
+      for (let i = 1; i <= 8; i++) at(Math.sin(clock * 8 + phase - i * 0.8) * i * 0.9, 18 + i * 5.5);
+      paintKite(k, color, angle, phase);
+    };
+    ctx.fillText = function (s, x, y) {
+      if (/CUT$|DANGER$/.test(s)) { const m = this.measureText(s); box = [x - m.width / 2, x + m.width / 2, y - m.actualBoundingBoxAscent, y + m.actualBoundingBoxDescent]; }
+      fill.apply(this, arguments);
+    };
+    best = 0;
+    let looked = 0, shown = 0, covered = 0;
+    for (let g = 0; g < 30; g++) {
+      reset(); state = 'play';
+      for (let i = 0; i < 2400; i++) {
+        held = kite.y > 220 + g * 8; step();
+        if (state === 'over') { state = 'play'; hit = null; }
+        if (i % 6) continue;
+        points = []; box = null; draw(); looked++;
+        if (!box) continue;
+        shown++;
+        if (points.some(p => p.x > box[0] && p.x < box[1] && p.y > box[2] && p.y < box[3])) covered++;
+      }
+    }
+    return { which, looked, shown, covered };
+  });
+  assert.deepStrictEqual(tags.which, ['\u25b2 CUT', '\u25bc DANGER', '\u25b2 CUT', '', '', '', '']);
+  assert(tags.covered === 0 && tags.shown > 0.98 * tags.looked, `words clear of strings and kites: ${JSON.stringify(tags)}`);
+  console.log(`colour words shown ${tags.shown}/${tags.looked}`);
+  await words.close();
+
   await die(true, 70, 0, 1); // held too long at the top
   assert((await shown()).includes("You weren't rising, rival was rising"), 'reason at the top');
 
@@ -650,14 +704,14 @@ const assert = require('assert');
           if (mute.width < 44 || mute.right > innerWidth || mute.top < 0) problems.push(`${name}: mute button too small or off screen`);
           if (right > mute.left * dpr && top < mute.bottom * dpr) problems.push(`${name}: "${s}" is under the mute button`);
           if (m.width > W) problems.push(`${name}: "${s}" is wider than the playing area`);
-          for (const b of boxes) if (top < b.bottom && bottom > b.top) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
+          for (const b of boxes) if (top < b.bottom && bottom > b.top && left < b.right && right > b.left) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
           const { skull } = flyerPose(), reach = 14 * scale;
           if (left < offX + skull.x * scale + reach && bottom > offY + skull.y * scale - reach) problems.push(`${name}: "${s}" touches the flyer`);
           if (note && String(s).startsWith('Cut!')) { // beside its crossing, never on it
             const px = note.x * t.a + t.e, py = note.y * t.d + t.f;
             if (px > left - 6 * t.a && px < right + 6 * t.a && py > 110 * t.d + t.f && py < 510 * t.d + t.f) problems.push(`${name}: covers the crossing`);
           }
-          boxes.push({ s, top, bottom });
+          boxes.push({ s, top, bottom, left, right });
           fill.call(this, s, x, y);
         };
         draw();
@@ -667,6 +721,7 @@ const assert = require('assert');
       read('lessons', () => { state = 'play'; beaten = true; for (const tip of TIPS) tip.left = 1; });
       for (const [x, y] of [[60, 560], [100, 470], [160, 350], [188, 250], [200, 75], [45, 595]]) read(`cut note at ${x},${y}`, () => { state = 'play'; score = 1; note = { x, y, left: 1 }; });
       for (const y of [300, 600]) read('cut at ' + y, () => { state = 'over'; beaten = true; hit = { x: 100, y }; });
+      for (const y of [70, 300, 500]) for (const rise of [true, false]) read(`colour words at ${y}`, () => { state = 'play'; best = 0; held = rise; kite.y = y; kite.vy = rise ? -100 : 100; });
       read('roof', () => { state = 'over'; kite.y = 520; });
       // The same seeded game, played by the same rule of thumb.
       let seed = 4242; const random = Math.random;
