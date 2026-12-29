@@ -21,7 +21,8 @@ const W = 360, H = 640, DT = 1 / 120;
 const LIFT = 1350, GRAVITY = 700, MAX_V = 220, TOP = 70, ROOF = 500;
 const CEILING_GRACE = 0.5, FLASH = 0.25; // seconds a hold stays "rising" at the top; warning blink
 const REFILL = 0.2; // seconds the button must be up to earn that time again
-const ANCHOR = { x: 20, y: H }, KITE_X = 200, RIVAL_REEL = 160;
+const ANCHOR = { x: 40, y: H - 36 }; // the flyer's hand: my string is drawn and cut from here
+const KITE_X = 200, RIVAL_REEL = 160;
 const SKY_TOP = 60, SKY_LOW = 480; // a rival's whole swing stays between these
 const GAP_MIN = 1.9, GAP_SPREAD = 1.6; // seconds between rivals before difficulty: 2.7 on average
 // Difficulty: unchanged for 20s of play, then a step every 15s, none after 2 minutes.
@@ -271,17 +272,9 @@ function drawRooftops() {
   }
 }
 
-// The flyer stands on a ledge in the bottom corner, hands on my string. Looks only.
-const HAND_Y = H - 28;
-function handOf(target, sag) {
-  const t = (H - HAND_Y) / Math.max(H - target.y, 120); // the floor keeps a fallen kite sane
-  const c = bend(ANCHOR, target, sag);
-  const at = k => (1 - t) ** 2 * ANCHOR[k] + 2 * t * (1 - t) * c[k] + t * t * target[k];
-  return { x: at('x'), y: at('y') };
-}
-
-function drawFlyer(hand) {
-  const x = hand.x - 15; // shuffles along with the string
+// The flyer stands on a ledge in the bottom corner, holding my string.
+function drawFlyer() {
+  const hand = ANCHOR, x = hand.x - 15;
   const limb = (color, width, ...points) => {
     ctx.beginPath(); ctx.moveTo(...points[0]);
     for (const point of points.slice(1)) ctx.lineTo(...point);
@@ -330,7 +323,7 @@ function draw() {
   drawRooftops();
 
   const cutLoose = state === 'over' && hit && !frozen;
-  drawFlyer(handOf(cutLoose ? hit : kite, cutLoose ? 4 : sagOf(kite.vy))); // drawn before every string
+  drawFlyer(); // before every string, so none is hidden
 
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1);

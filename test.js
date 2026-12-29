@@ -364,26 +364,20 @@ const assert = require('assert');
     return strokes;
   }), [ink, '#4fc3f7'], 'strings have the edge');
 
-  // The flyer's hands stay on my string as drawn, sag included, and clear of the words above.
-  const grips = await page.evaluate(() => [70, 300, 500].flatMap(y => [3, 5, 7].map(sag => {
-    const target = { x: KITE_X, y }, hand = handOf(target, sag);
-    let drawn; const curve = ctx.quadraticCurveTo;
-    ctx.quadraticCurveTo = (...args) => { drawn = args; };
-    string(ANCHOR, target, sag, '#000', 1);
-    ctx.quadraticCurveTo = curve;
-    const [cx, cy, x, y2] = drawn;
-    let gap = Infinity;
-    for (let t = 0; t <= 1; t += 0.0005) {
-      const at = (a, c, b) => (1 - t) ** 2 * a + 2 * t * (1 - t) * c + t * t * b;
-      gap = Math.min(gap, Math.hypot(at(ANCHOR.x, cx, x) - hand.x, at(ANCHOR.y, cy, y2) - hand.y));
-    }
-    return { gap, x: hand.x, y: hand.y };
-  })));
-  for (const { gap, x, y } of grips) {
-    assert(gap < 0.5, `hand is ${gap.toFixed(1)} off the string`);
-    assert(x > 20 && x <= 70 && y > 600 && y < 625, `hand stays in the corner: ${x}, ${y}`);
-  }
-  assert(await page.evaluate(() => { const h = handOf({ x: KITE_X, y: 900 }, 5); return h.x > 20 && h.x <= 70 && h.y > 600; }), 'fallen kite');
+  // My string starts in the flyer's hand: one point, both drawn and checked for cuts.
+  const grip = await page.evaluate(() => {
+    reset(); state = 'play'; spawnIn = 1e9; rivals.push(makeRival());
+    let checked, drawn; const fists = [];
+    const cross = intersect, cord = string, arc = ctx.arc;
+    intersect = (a, ...rest) => { checked = a; return cross(a, ...rest); };
+    string = (a, b, sag, colour, width) => { if (b === kite) drawn = a; cord(a, b, sag, colour, width); };
+    ctx.arc = function (x, y, radius, ...rest) { if (radius === 4.5) fists.push({ x, y }); arc.call(this, x, y, radius, ...rest); };
+    step(); draw();
+    intersect = cross; string = cord; ctx.arc = arc;
+    return { checked, drawn, held: fists.some(f => Math.hypot(f.x - checked.x, f.y - checked.y) <= 4.5), above: H - checked.y };
+  });
+  assert.deepStrictEqual(grip.drawn, grip.checked, 'drawn from the point that decides cuts');
+  assert(grip.held && grip.above > 20, `that point is in the hand: ${JSON.stringify(grip)}`);
   assert.deepStrictEqual(await page.evaluate(() => {
     reset();
     const order = [], person = drawFlyer, kiteString = string;
