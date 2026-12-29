@@ -388,6 +388,52 @@ const assert = require('assert');
     return order;
   }), ['flyer', 'string'], 'drawn behind the string, so no crossing is ever hidden');
 
+  // Kite-flyer animation: alternate tugs while holding, relaxed arms and a turning spool on release.
+  const motion = await page.evaluate(() => {
+    reset(); state = 'play'; held = false; Object.assign(flyer, { pose: 0, phase: 0, spool: 0 });
+    const frames = [];
+    const run = (seconds, hold) => {
+      held = hold;
+      for (let i = 0; i < seconds * 60; i++) {
+        animateFlyer(1 / 60);
+        frames.push({ hold, pose: flyer.pose, spool: flyer.spool, tilt: headTilt(), hands: handsOf() });
+      }
+    };
+    run(0.5, false); run(1.2, true); run(0.5, false); run(0.1, true); run(0.1, false); run(0.3, true);
+    held = false;
+    let uncovered = 0;
+    for (let pose = 0; pose <= 1; pose += 0.05) {
+      for (let phase = 0; phase < 7; phase += 0.05) {
+        Object.assign(flyer, { pose, phase });
+        if (!handsOf().some(h => Math.hypot(h.x - ANCHOR.x, h.y - ANCHOR.y) <= 4.5)) uncovered++;
+      }
+    }
+    return { frames, uncovered, grip: ANCHOR };
+  });
+  assert.strictEqual(motion.uncovered, 0, 'a hand always holds the point the string starts from');
+  const jumps = motion.frames.slice(1).flatMap((f, i) =>
+    f.hands.map((h, k) => Math.hypot(h.x - motion.frames[i].hands[k].x, h.y - motion.frames[i].hands[k].y)));
+  assert(Math.max(...jumps) <= 2, `smooth: a hand moved ${Math.max(...jumps).toFixed(1)}px in one frame`);
+  const pulling = motion.frames.slice(50, 102), resting = motion.frames.slice(130, 132)[0];
+  for (const k of [0, 1]) {
+    const back = pulling.map(f => motion.grip.x - f.hands[k].x);
+    assert(Math.max(...back) > 7 && Math.min(...back) < 1, 'short tugs toward the chest');
+    const tugs = back.filter((v, i) => i > 0 && i < back.length - 1 && v > back[i - 1] && v >= back[i + 1]).length;
+    assert(tugs >= 2, `quick tugs, got ${tugs}`);
+  }
+  assert(pulling.some(f => Math.abs(f.hands[0].x - f.hands[1].x) > 6), 'hand over hand, not together');
+  assert(pulling.every(f => f.tilt < -0.4 && f.spool === pulling[0].spool), 'looks up at the kite, spool still');
+  assert(resting.pose < 0.05 && resting.tilt > -0.2, 'relaxed after release');
+  assert(motion.frames[131].spool > motion.frames[110].spool + 1, 'spool turns as string goes out');
+
+  await page.evaluate(() => { reset(); state = 'play'; spawnIn = 1e9; });
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(() => flyer.pose > 0.9), 'the game loop runs the animation');
+  await page.keyboard.up('Space');
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(() => flyer.pose < 0.1), 'and lets it relax');
+
   // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
   const context = await browser.newContext({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: { width: 390, height: 844 } });
   const phone = await context.newPage();

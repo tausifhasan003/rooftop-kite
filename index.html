@@ -272,34 +272,81 @@ function drawRooftops() {
   }
 }
 
-// The flyer stands on a ledge in the bottom corner, holding my string.
+// The flyer stands on a ledge in the bottom corner, holding my string. Looks only:
+// nothing here moves the point the string starts from.
+const TUG = 8, TUG_SECONDS = 0.4; // px each hand pulls; time for one pull by each
+const flyer = { pose: 0, phase: 0, spool: 0 }; // pose: 0 relaxed, 1 pulling
+
+function animateFlyer(dt) {
+  const pulling = held && state === 'play';
+  flyer.pose += ((pulling ? 1 : 0) - flyer.pose) * Math.min(1, dt * 10);
+  if (pulling) flyer.phase += dt / TUG_SECONDS * Math.PI * 2;
+  else if (state === 'play') flyer.spool += dt * 12 * (1 - flyer.pose); // paying string out
+}
+
+// Half a cycle apart, so one fist is always on the string's starting point.
+function handsOf() {
+  return [0, Math.PI].map(offset => {
+    const a = flyer.phase + offset;
+    const back = TUG * flyer.pose * (1 - Math.cos(a)) / 2;
+    const over = Math.max(0, -Math.sin(a)) * 1.5 * flyer.pose; // the returning hand passes over
+    return { x: ANCHOR.x - back, y: ANCHOR.y + back * 0.25 - over };
+  });
+}
+
+const flyerX = () => ANCHOR.x - 19 + 4 * flyer.pose; // leans in to pull, back to reach out
+
+// Looks ahead when resting, up at the kite when pulling.
+function headTilt() {
+  const up = Math.max(-0.75, Math.atan2(kite.y - (H - 49), kite.x - flyerX()) * 0.75);
+  return -0.1 * (1 - flyer.pose) + up * flyer.pose;
+}
+
 function drawFlyer() {
-  const hand = ANCHOR, x = hand.x - 15;
+  const x = flyerX(), [near, far] = handsOf();
   const limb = (color, width, ...points) => {
     ctx.beginPath(); ctx.moveTo(...points[0]);
     for (const point of points.slice(1)) ctx.lineTo(...point);
-    outlined(color, width);
+    ctx.lineJoin = 'round'; outlined(color, width); ctx.lineJoin = 'miter'; // no spiky elbows
   };
   const blob = (color, path) => {
     ctx.beginPath(); path(); ctx.fillStyle = color; ctx.fill();
     ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
   };
+  const arm = (color, shoulderX, hand) => {
+    const sy = H - 39, dx = hand.x - shoulderX, dy = hand.y - sy;
+    const bend = Math.sqrt(Math.max(0, 81 - (dx * dx + dy * dy) / 4)); // two 9px bones
+    limb(color, 2.5, [shoulderX, sy], [shoulderX + dx / 2, sy + dy / 2 + bend], [hand.x, hand.y]);
+    blob(color, () => ctx.arc(hand.x, hand.y, 4.5, 0, Math.PI * 2));
+  };
   // Ledge.
   ctx.fillStyle = '#2b2940'; ctx.fillRect(0, H - 8, 72, 8);
   ctx.fillStyle = '#e9cf8e'; ctx.fillRect(0, H - 8, 72, 2);
 
-  limb('#b9784f', 2.5, [x - 3, H - 14], [x - 4, H - 8]);
-  limb('#b9784f', 2.5, [x + 3, H - 14], [x + 5, H - 8]);
+  // The natai, the reel the spare string is wound on.
+  const reel = { x: ANCHOR.x + 6, y: H - 15 };
+  limb('#d9a35c', 2, [reel.x, reel.y], [reel.x, H - 8]);
+  ctx.beginPath(); ctx.moveTo(reel.x, reel.y - 5); ctx.lineTo(ANCHOR.x, ANCHOR.y);
+  ctx.strokeStyle = '#d8d8e0'; ctx.lineWidth = 0.75; ctx.stroke();
+  blob('#ff9f43', () => ctx.arc(reel.x, reel.y, 5.5, 0, Math.PI * 2));
+  for (const turn of [0, Math.PI / 2]) {
+    const cx = Math.cos(flyer.spool + turn) * 5, cy = Math.sin(flyer.spool + turn) * 5;
+    line(reel.x - cx, reel.y - cy, reel.x + cx, reel.y + cy, INK);
+  }
+
+  arm('#8f5a3a', x + 1, far);
+  limb('#b9784f', 2.5, [x - 3, H - 14], [ANCHOR.x - 22, H - 8]);
+  limb('#b9784f', 2.5, [x + 3, H - 14], [ANCHOR.x - 12, H - 8]);
   blob('#3f8f7a', () => { ctx.moveTo(x - 5, H - 27); ctx.lineTo(x + 5, H - 27); ctx.lineTo(x + 7, H - 13); ctx.lineTo(x - 7, H - 13); ctx.closePath(); }); // lungi
   blob('#f4efe2', () => ctx.roundRect(x - 6, H - 43, 12, 17, 4)); // shirt
   limb('#e0523f', 3, [x - 5, H - 42], [x + 2, H - 36], [x + 4, H - 28]); // red gamchha
-  blob('#b9784f', () => ctx.arc(x, H - 49, 6, 0, Math.PI * 2)); // head
-  blob(INK, () => ctx.arc(x - 1, H - 51, 6, Math.PI * 0.8, Math.PI * 1.95)); // hair
-  limb('#b9784f', 2.5, [x + 3, H - 39], [x + 7, H - 29], [hand.x, hand.y]);
-  // The natai, the reel the spare string is wound on.
-  limb('#d9a35c', 2, [hand.x - 9, hand.y + 11], [hand.x + 1, hand.y + 1]);
-  blob('#ff9f43', () => ctx.ellipse(hand.x - 5, hand.y + 7, 6, 3.5, -0.8, 0, Math.PI * 2));
-  blob('#b9784f', () => ctx.arc(hand.x, hand.y, 4.5, 0, Math.PI * 2)); // wide enough to show around the string
+  ctx.save();
+  ctx.translate(x, H - 49); ctx.rotate(headTilt());
+  blob('#b9784f', () => ctx.arc(0, 0, 6, 0, Math.PI * 2)); // head
+  blob(INK, () => ctx.arc(-1, -2, 6, Math.PI * 0.8, Math.PI * 1.95)); // hair
+  ctx.fillStyle = INK; ctx.fillRect(2.5, -1.5, 1.8, 1.8); // eye
+  ctx.restore();
+  arm('#b9784f', x + 3, near);
 }
 
 function text(s, y, size, color = '#fff') {
@@ -400,6 +447,7 @@ function frame(now) {
   if (frozen) frozen = Math.max(0, frozen - dt);
   else {
     clock += dt;
+    animateFlyer(dt);
     skyAt += Math.max(-dt / FADE_SECONDS, Math.min(dt / FADE_SECONDS, skyFor(score) - skyAt));
     if (state === 'over') afterDeath(dt);
   }
