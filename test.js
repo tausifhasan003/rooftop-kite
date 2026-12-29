@@ -418,10 +418,10 @@ const assert = require('assert');
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
     window.reseed = n => { seed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor });
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed, held, atTop, offFor } = s); state = 'play'; frozen = 0;
+      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime } = s); state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
       let paths = [snap()];
@@ -462,45 +462,73 @@ const assert = require('assert');
     return stuck;
   }), [], 'every fastest rival can be beaten from any position');
 
-  // From 50 cuts: wind, uneven rivals and heavier gravity, eased in; half as much again from 100.
+  // From 50 cuts: a stronger wind, uneven rivals and heavier gravity; more again from 100.
   const hard = await page.evaluate(() => {
-    const by = Array.from({ length: 201 }, (_, n) => hardness(n));
     const random = Math.random;
-    const at = n => {
+    // One full gust to the left, at a given strength of storm.
+    const at = (n, level) => {
       let rolls = 0; Math.random = () => (rolls++, 0.9);
-      reset(); state = 'play'; score = n; elapsed = GUST_SECONDS / 2 - DT; spawnIn = 0; held = false; atTop = 0; offFor = 0;
+      reset(); state = 'play'; score = n; storm = level; windTime = GUST_SECONDS / 2; spawnIn = 0; held = false;
       step();
-      const made = rolls, vx = rivals[0].vx, from = rivals[0].x, gravity = kite.vy / DT;
-      elapsed = GUST_SECONDS / 2 - DT; step();
-      const moved = (from - rivals[0].x) / DT;
+      const made = rolls, vx = rivals[0].vx, from = rivals[0].x, gravity = kite.vy / DT, x = kite.x;
+      step();
       Math.random = random;
-      return { rolls: made, vx, gravity, pushed: moved - vx };
+      return { rolls: made, vx, gravity, x, drift: (from - rivals[0].x) / DT - vx };
     };
-    const out = { flat: by.slice(0, 51).every(h => h === 0), steps: Math.max(...by.slice(1).map((h, i) => h - by[i])),
-                  rising: by.every((h, i) => !i || h >= by[i - 1]), marks: [by[70], by[100], by[120], by[200]],
-                  calm: [at(0), at(49), at(50)], windy: at(70), windier: at(120) };
+    const out = { calm: [at(0, 0), at(49, 0)], from50: at(70, 1), from100: at(130, 2) };
+    // How it arrives: nothing at 49, then over five seconds from 50, and again from 100.
+    reset(); state = 'play'; spawnIn = 1e9;
+    out.phase = [[49, 5], [50, 2.5], [50, 2.5], [99, 5], [100, 2.5], [100, 5]].map(([n, seconds]) => {
+      score = n;
+      for (let i = 0; i < seconds * 120; i++) { held = kite.y > 300; step(); }
+      return +storm.toFixed(3);
+    });
     reset();
     return out;
   });
-  assert(hard.flat && hard.rising && hard.steps <= 0.051, 'nothing below 50, then little by little');
-  assert.deepStrictEqual(hard.marks, [1, 1, 1.5, 1.5]);
-  for (const c of hard.calm) assert.deepStrictEqual([c.rolls, c.vx, c.gravity, Math.abs(+c.pushed.toFixed(6))], [hard.calm[0].rolls, hard.calm[0].vx, hard.calm[0].gravity, 0], 'as before up to 50');
-  assert(Math.abs(hard.calm[0].gravity - 700) < 1e-9, `gravity ${hard.calm[0].gravity}`);
+  assert.deepStrictEqual(hard.phase, [0, 0.5, 1, 1, 1.5, 2]);
   const near = (a, b) => assert(Math.abs(a - b) < 0.01, `${a} should be ${b}`);
-  for (const [got, h] of [[hard.windy, 1], [hard.windier, 1.5]]) {
-    near(got.gravity, 700 * (1 + 0.12 * h));
-    near(got.vx, hard.calm[0].vx * (1 + 0.1 * h * 0.8)); // a roll of 0.9 is 0.8 of the way up
-    near(got.pushed, 18 * h);
+  for (const c of hard.calm) { assert.deepStrictEqual([c.rolls, c.vx, c.x], [hard.calm[0].rolls, hard.calm[0].vx, 200], 'as before below 50'); near(c.gravity, 700); near(c.drift, 0); }
+  for (const [got, reach, spread, gravity, drift] of [[hard.from50, 36, 0.2, 0.15, 18], [hard.from100, 64.8, 0.3, 0.25, 27]]) {
+    near(got.x, 200 - reach);
+    near(got.vx, hard.calm[0].vx * (1 + spread * 0.8)); // a roll of 0.9 is 0.8 of the way up
+    near(got.gravity, 700 * (1 + gravity));
+    near(got.drift, drift);
   }
 
-  // Still beatable at full strength: fastest rivals, at different points of the gust.
+  // Gusts take turns left and right, smoothly, each warned of beforehand, and never off screen.
+  const gusts = await page.evaluate(() => {
+    reset(); state = 'play'; score = 150; storm = 2; spawnIn = 1e9;
+    const xs = [], winds = [], warnings = [], turns = [];
+    let way = 0;
+    for (let i = 0; i < 120 * GUST_SECONDS * 5; i++) {
+      held = kite.y > 300; step();
+      xs.push(kite.x); winds.push(wind()); warnings.push(turning());
+      const now = Math.sign(winds[i]);
+      if (!now || now === way) continue;
+      way = now;
+      let j = i - 1, told = 0;
+      while (j >= 0 && !winds[j] && warnings[j] !== now) j--;
+      while (j >= 0 && warnings[j] === now) { told++; j--; }
+      turns.push([now, +(told / 120).toFixed(1)]);
+    }
+    const jump = Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i])));
+    return { left: Math.min(...xs), right: Math.max(...xs), jump, turns: turns.slice(0, 5), full: winds.filter(w => Math.abs(w) > 0.99).length / winds.length };
+  });
+  near(gusts.left, 200 - 64.8); near(gusts.right, 200 + 64.8);
+  assert(gusts.jump < 0.6, `smooth: ${gusts.jump}px in a step`);
+  assert.deepStrictEqual(gusts.turns.map(t => t[0]), [-1, 1, -1, 1, -1], 'left and right in turn');
+  assert(gusts.turns.every(t => t[1] >= 1.4), `warned each time: ${JSON.stringify(gusts.turns)}`);
+  assert(gusts.full > 0.4, `at full strength much of the time: ${gusts.full}`);
+
+  // Still beatable at full strength: fastest rivals, at different points of the wind.
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [];
     for (let n = 1; n <= 40; n++) {
       for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
-        reset(); reseed(n * 7919); state = 'play'; score = 150; elapsed = 120 + n % 9; spawnIn = 1e9;
-        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * (1 + 0.1 * 1.5);
-        rivals.push(r); kite.y = y; kite.vy = vy;
+        reset(); reseed(n * 7919); state = 'play'; score = 150; storm = 2; windTime = n % 24 / 2; elapsed = 120; spawnIn = 1e9;
+        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * 1.3;
+        rivals.push(r); kite.x = homeX(); kite.y = y; kite.vy = vy;
         if (!survives(8)) stuck.push({ n, y, vy });
       }
     }
@@ -509,8 +537,8 @@ const assert = require('assert');
   // And in ordinary play at full strength, rivals arriving as they do, for a minute.
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [];
-    for (let n = 1; n <= 12; n++) {
-      reset(); reseed(n * 104729); state = 'play'; score = 150; elapsed = 130;
+    for (let n = 1; n <= 24; n++) {
+      reset(); reseed(n * 104729); state = 'play'; score = 150; storm = 2; windTime = n % 12; elapsed = 130;
       if (!survives(60)) stuck.push(n);
     }
     return stuck;
@@ -531,29 +559,13 @@ const assert = require('assert');
       let now = 0;
       const run = seconds => { for (let i = 0; i < seconds * hz; i++) real(now += 1000 / hz); };
       held = true; run(1); const up = kite.y; held = false; run(1); const down = kite.y; held = true; run(3);
-      return [up, down, kite.x, rivals[0].x, rivals[0].y, elapsed];
+      return [up, down, kite.x, rivals[0].x, rivals[0].y, elapsed, storm, windTime, streakRun];
     }, hz));
     await timed.close();
   }
   for (const other of rates.slice(1)) other.forEach((v, i) => assert(Math.abs(v - rates[0][i]) < 1e-6, `same at every refresh rate: ${JSON.stringify(rates)}`));
 
-  // Gusts push my kite left and bend its string, smoothly, only above 50, never off screen.
-  const pushed = await page.evaluate(() => [0, 50, 70, 120, 400].map(n => {
-    reset(); state = 'play'; score = n; spawnIn = 1e9;
-    const xs = [], bows = [];
-    for (let i = 0; i < 120 * GUST_SECONDS * 2; i++) {
-      held = kite.y > 300; step();
-      xs.push(kite.x); bows.push(bend(ANCHOR, { x: KITE_X, y: 300 }, 5).x);
-    }
-    return { n, state, left: Math.min(...xs), right: Math.max(...xs), jump: Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), bow: Math.max(...bows) - Math.min(...bows) };
-  }));
-  for (const p of pushed) {
-    const reach = p.n <= 50 ? 0 : p.n === 70 ? 22 : 33;
-    assert(p.state === 'play' && Math.abs(p.right - 200) < 1e-9 && Math.abs(p.left - (200 - reach)) < 0.01, `pushed ${reach} at ${p.n}: ${JSON.stringify(p)}`);
-    assert(p.jump < 0.25 && (reach ? p.bow > reach / 2 : p.bow === 0), `smooth, and the string bows only above 50: ${JSON.stringify(p)}`);
-  }
-
-  // Above 50 the cut check follows the strings exactly as drawn: compare with the canvas itself.
+  // In a storm the cut check follows the strings exactly as drawn: compare with the canvas itself.
   const matched = await page.evaluate(() => {
     let seed = 31; const roll = (a, b) => a + (seed = seed * 16807 % 2147483647) / 2147483647 * (b - a);
     const real = { move: ctx.moveTo, curve: ctx.quadraticCurveTo, stroke: ctx.stroke };
@@ -573,9 +585,9 @@ const assert = require('assert');
     const out = { tried: 0, crossed: 0, wrong: 0, curveOnly: 0 };
     for (let n = 0; n < 1500; n++) {
       const mine = n % 2 === 0;
-      reset(); state = 'play'; score = 130; elapsed = roll(100, 112); spawnIn = 1e9;
+      reset(); state = 'play'; score = 130; storm = 2; windTime = roll(0, 4 * GUST_SECONDS); spawnIn = 1e9;
       held = mine; kite.y = roll(90, 470); kite.vy = mine ? -100 : 100;
-      const r = { x: roll(-40, 230), base: roll(100, 420), vy: 0, vx: 0, amp: 40, w: 2, t: Math.PI / 2, cut: false };
+      const r = { x: roll(-40, 300), base: roll(100, 420), vy: 0, vx: 0, amp: 40, w: 2, t: Math.PI / 2, cut: false };
       rivals.push(r); step();
       const found = r.cut || state === 'over';
       const straight = !!intersect(ANCHOR, kite, anchorOf(r), r);
@@ -593,49 +605,61 @@ const assert = require('assert');
   assert(matched.wrong <= 1, `cuts happen where the drawn strings cross: ${JSON.stringify(matched)}`);
   console.log('drawn strings against cut checks', JSON.stringify(matched));
 
-  // Every kite leans and streams its tail with each gust, and the arrows grow bolder.
+  // Kites and tails follow each gust; the streaks flow with it, longer and quicker when stronger.
   const follow = () => page.evaluate(() => {
-    const real = { rotate: ctx.rotate, line: ctx.lineTo };
-    const look = (n, t) => {
-      reset(); score = n; elapsed = t; clock = 0;
-      let turn; const tail = [];
+    const real = { rotate: ctx.rotate, move: ctx.moveTo, line: ctx.lineTo, arc: ctx.arc };
+    const look = (level, t) => {
+      reset(); storm = level; windTime = t; clock = 0; streakRun = 0;
+      let turn, curl; const points = [];
       ctx.rotate = function (a) { turn = a; real.rotate.call(this, a); };
-      ctx.lineTo = function (x, y) { tail.push(x); real.line.call(this, x, y); };
+      ctx.lineTo = function (x, y) { points.push(x); real.line.call(this, x, y); };
       drawKite({ x: 100, y: 300 }, '#fff', 0, 0);
-      Object.assign(ctx, { rotate: real.rotate, lineTo: real.line });
+      const tail = points.slice(0, 8), tip = tail[7];
+      points.length = 0;
+      ctx.moveTo = function (x, y) { points.push(x); real.move.call(this, x, y); };
+      ctx.arc = function (x, ...rest) { curl ??= x; real.arc.call(this, x, ...rest); };
       drawWind();
-      return { turn, reach: Math.min(...tail.slice(0, 8)), bold: n > 50 ? +ctx.strokeStyle.match(/([\d.]+)\)$/)[1] * ctx.lineWidth : 0 };
+      Object.assign(ctx, { rotate: real.rotate, moveTo: real.move, lineTo: real.line, arc: real.arc });
+      const streak = points.slice(0, 11);
+      return { turn, tip, long: streak.length ? Math.abs(streak[10] - streak[0]) : 0, ahead: streak.length ? Math.sign(curl - streak[0]) : 0,
+               faint: streak.length ? +ctx.strokeStyle.match(/([\d.]+)\)$/)[1] : 0 };
     };
-    const out = { calm: look(50, GUST_SECONDS / 2), lull: look(130, GUST_SECONDS), half: look(130, GUST_SECONDS * 0.3), full: look(130, GUST_SECONDS / 2) };
+    // How far the streaks travel in a tenth of a second.
+    const speed = t => { reset(); state = 'play'; score = 150; storm = 2; windTime = t; spawnIn = 1e9; for (let i = 0; i < 12; i++) step(); return streakRun; };
+    const half = GUST_SECONDS / 2;
+    const out = { calm: look(0, half), left: look(2, half), right: look(2, half + GUST_SECONDS), weak: look(2, 0.6), speeds: [speed(half), speed(0.6), speed(half + GUST_SECONDS)] };
     reset();
     return out;
   });
-  const moving = await follow();
-  assert(moving.full.turn < moving.half.turn && moving.half.turn < moving.lull.turn && moving.calm.turn === 0, `leans with the gust: ${JSON.stringify(moving)}`);
-  assert(moving.full.reach < moving.half.reach && moving.half.reach < moving.lull.reach - 3, 'tail streams with the gust');
-  assert(moving.full.bold > moving.half.bold && moving.half.bold > moving.lull.bold, 'arrows strengthen with the gust');
+  const moving = await follow(), shows = JSON.stringify(moving);
+  assert(moving.calm.turn === 0 && moving.calm.long === 0, `nothing without a storm: ${shows}`);
+  assert(moving.left.turn < moving.weak.turn && moving.weak.turn < 0 && moving.right.turn > 0, `kites tip with the gust: ${shows}`);
+  assert(moving.left.tip < moving.weak.tip - 5 && moving.right.tip > 20 && moving.left.tip < -20, `tails stream with it: ${shows}`);
+  assert(moving.left.long > moving.weak.long + 15 && moving.left.ahead === -1 && moving.right.ahead === 1, `streaks lengthen, curl in front: ${shows}`);
+  assert(moving.left.faint > moving.weak.faint && moving.left.faint < 0.45, `faint: ${shows}`);
+  assert(moving.speeds[0] < moving.speeds[1] && moving.speeds[1] < 0 && moving.speeds[2] > 0, `faster when stronger, either way: ${shows}`);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const quiet = await follow();
-  assert(quiet.full.turn === 0 && quiet.full.reach === quiet.lull.reach && quiet.full.bold > quiet.lull.bold, `reduced motion: kites hold still, arrows still show strength: ${JSON.stringify(quiet)}`);
+  assert(quiet.left.turn === 0 && quiet.right.turn === 0 && quiet.left.tip === quiet.weak.tip, `reduced motion: kites do not tip: ${JSON.stringify(quiet)}`);
+  assert(quiet.left.long === quiet.weak.long && quiet.left.faint > quiet.weak.faint && quiet.left.ahead === -1 && quiet.right.ahead === 1, 'the streaks still say which way and how hard');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // A windy sky shows it; with reduced motion the sign stays in place.
-  const sign = () => page.evaluate(() => {
-    const move = ctx.moveTo;
-    const at = (n, t) => {
-      reset(); score = n; elapsed = t; const marks = [];
-      ctx.moveTo = (x, y) => marks.push([+x.toFixed(1), y]);
-      drawWind(); ctx.moveTo = move;
-      return marks;
-    };
-    const out = { none: [at(0, 2).length, at(50, 2).length], some: at(80, 2).length, later: JSON.stringify(at(80, 2)) !== JSON.stringify(at(80, 2.5)) };
+  // The warning and the streaks are behind every string and kite.
+  const layers = await page.evaluate(() => {
+    const real = { drawWind, string, drawKite, fill: ctx.fillText };
+    const order = [];
+    drawWind = () => { order.push('wind'); real.drawWind(); };
+    string = (...a) => { order.push('string'); real.string(...a); };
+    drawKite = (...a) => { order.push('kite'); real.drawKite(...a); };
+    ctx.fillText = function (s) { if (/Wind/.test(s)) order.push(String(s)); real.fill.apply(this, arguments); };
+    const see = (level, t, now) => { reset(); state = now; storm = level; windTime = t; order.length = 0; draw(); return order.join(); };
+    const out = [see(1, -1, 'play'), see(1, GUST_SECONDS - 1, 'play'), see(1, 2 * GUST_SECONDS - 1, 'play'), see(1, 3, 'play'), see(0, -1, 'play'), see(1, -1, 'over')];
+    drawWind = real.drawWind; string = real.string; drawKite = real.drawKite; ctx.fillText = real.fill;
     reset();
     return out;
   });
-  assert.deepStrictEqual(await sign(), { none: [0, 0], some: 12, later: true });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  assert.deepStrictEqual(await sign(), { none: [0, 0], some: 12, later: false });
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.deepStrictEqual(layers.slice(0, 4), ['wind,\u25c0 Wind coming,string,kite', 'wind,Wind turning \u25b6,string,kite', 'wind,\u25c0 Wind turning,string,kite', 'wind,string,kite']);
+  assert(!layers[4].includes('Wind') && !layers[5].includes('Wind '), `no warning without a storm or after the run: ${layers.slice(4)}`);
 
   // The awkward cases at top speed: extreme heights, alone and in pairs at the shortest gap.
   assert.deepStrictEqual(await page.evaluate(() => {
@@ -960,6 +984,7 @@ const assert = require('assert');
       for (const y of [300, 600]) read('cut at ' + y, () => { state = 'over'; beaten = true; hit = { x: 100, y }; });
       for (const y of [70, 300, 500]) for (const rise of [true, false]) read(`colour words at ${y}`, () => { state = 'play'; best = 0; held = rise; kite.y = y; kite.vy = rise ? -100 : 100; });
       read('roof', () => { state = 'over'; kite.y = 520; });
+      for (const at of [-1, GUST_SECONDS - 1]) read(`wind warning at ${at}`, () => { state = 'play'; best = 60; score = 60; storm = 1; windTime = at; });
       // The same seeded game, played by the same rule of thumb.
       let seed = 4242; const random = Math.random;
       Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
