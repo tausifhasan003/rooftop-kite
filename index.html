@@ -461,7 +461,8 @@ function drawRooftops() {
 // The flyer stands on a ledge in the bottom corner, holding my string. Looks only:
 // nothing here moves the point the string starts from.
 const FLOOR = H - 8, FIST = 5.5;
-const TUG = 14, TUG_SECONDS = 0.4; // px each hand pulls; time for one pull by each
+const SPREAD = 8.5; // px along the string between the two fists
+const TUG_SECONDS = 0.4; // time for one pull
 const CHEER_SECONDS = 0.55, HOP = 9;
 
 // Three amounts, 0 to 1, describe a pose: pulling, reaching out, slumped (all 0 is idle).
@@ -514,20 +515,10 @@ function joint(a, b, bone, side) {
   return { x: (a.x + b.x) / 2 - dy / d * out, y: (a.y + b.y) / 2 + dx / d * out };
 }
 
-// Hand over hand: one fist stays on the string's starting point while the other goes to the chest.
-function handsOf() {
-  return [0, Math.PI].map(half => {
-    const a = flyer.phase + half;
-    const back = TUG * flyer.arms.pull * Math.max(0, -Math.cos(a)) ** 2;
-    const over = Math.max(0, -Math.sin(a)) * 1.5 * flyer.arms.pull; // the returning hand passes over
-    return { x: ANCHOR.x - back, y: ANCHOR.y + back * 0.25 - over };
-  });
-}
-
 // Hips and shoulders for a set of pose amounts, `late` seconds behind the hands.
 function trunk({ pull, reach, slump }, late) {
   const { lift, dip, arm } = jump(late);
-  const beat = Math.sin(2 * (flyer.phase - late / TUG_SECONDS * Math.PI * 2)) * pull; // give with each tug
+  const beat = Math.sin(flyer.phase - late / TUG_SECONDS * Math.PI * 2) * pull; // give with each tug
   const breath = Math.sin(clock * 2.2 - late * 4) * 0.6 * (1 - pull);
   const lean = 0.06 - 0.28 * pull - 0.06 * reach + 0.2 * slump + 0.1 * arm + beat * 0.02;
   const hip = { x: 22 + 3 * arm, y: FLOOR - 20 + pull + 4 * slump + dip + beat * 0.3 - lift };
@@ -545,21 +536,26 @@ function flyerPose() {
   const up = Math.max(-0.6, Math.atan2(kite.y - skull.y, kite.x - skull.x) * 0.6);
   const nod = -0.05 + (up + 0.05) * Math.max(head.pull, cheer.arm) + 0.5 * head.slump;
 
-  let [near, far] = handsOf();
-  // Letting out: one hand holds the string's start while the other stretches out along the string.
-  far = towards(far, ANCHOR, Math.min(1, 3 * arms.reach));
-  near = offset(near, 15 * arms.reach, 0, Math.atan2(kite.y - ANCHOR.y, kite.x - ANCHOR.x));
+  // Both fists are on the string. The far one stays on the point it starts from; the near one
+  // is just below that, tugs back to the belly to pull, and slides just above it to let out.
+  const start = bend(ANCHOR, kite, sagOf(kite.vy)), along = Math.atan2(start.y - ANCHOR.y, start.x - ANCHOR.x);
+  const belly = { x: hip.x + 4, y: hip.y - 4 }, tug = arms.pull * (0.65 + 0.35 * Math.cos(flyer.phase));
+  let near = towards(offset(ANCHOR, SPREAD * (2 * arms.reach - 1), 0, along), belly, tug), far = ANCHOR;
   near = towards(near, ANCHOR, Math.min(1, 5 * cheer.arm)); // one hand cheers, this one keeps the string
   far = towards(far, offset(shoulder, 21, -23, 0), cheer.arm); // out past the face
   far = towards(far, ANCHOR, Math.min(1, 5 * arms.slump)); // cut: this one keeps it, the other hangs
+  // The string ends, and the spool's thread begins, in whichever fist is lower.
+  const end = towards(near, ANCHOR, Math.min(1, 2 * arms.reach + 5 * arms.slump));
   near = towards(near, { x: hip.x + 4, y: hip.y + 5 }, arms.slump);
-  // Elbows bend more to pull and straighten to let out; the hand that stays put needs more help.
-  const arm = (hand, less) => ({ hand, elbow: joint(shoulder, hand, 12 + 2.5 * arms.pull - less * arms.reach, 1) });
+  const turn = along + (Math.atan2(ANCHOR.y - belly.y, ANCHOR.x - belly.x) - along) * tug;
+  // Arms hang from below the chin. Elbows bend more to pull and straighten to let out.
+  const top = offset(shoulder, 0, 4, lean);
+  const arm = (hand, turn) => ({ hand, turn, top, elbow: joint(top, hand, 12 + 1.5 * arms.pull - 2.5 * arms.reach, 1) });
   const leg = (x, dx) => {
     const top = { x: hip.x + dx, y: hip.y }, foot = { x, y: FLOOR - 3 - lift };
     return { top, foot, knee: joint(top, foot, 10, -1) };
   };
-  return { hip, lean, shoulder, skull, nod, tail, near: arm(near, 1), far: arm(far, 1.8), nearLeg: leg(15, -2.5), farLeg: leg(28, 2.5) };
+  return { hip, lean, shoulder, skull, nod, tail, end, near: arm(near, turn), far: arm(far, along), nearLeg: leg(15, -2.5), farLeg: leg(28, 2.5) };
 }
 
 const SKIN = '#b9784f', SHADE = '#96603f', SHIRT = '#f4efe2', LUNGI = '#3f8f7a', SCARF = '#e0523f';
@@ -672,25 +668,23 @@ function drawRoof() {
   if (left < -38) drawFriend(-29);
 }
 
+const REEL = { x: ANCHOR.x + 18, y: FLOOR - 11 };
+
 function drawFlyer() {
   const p = flyerPose(), won = flyer.cheer > 0, lost = flyer.arms.slump > 0.5;
-  const drawArm = ({ hand, elbow }, skin, sleeve) => {
-    limb([skin, 4.5, p.shoulder, elbow, hand], [sleeve, 6.5, p.shoulder, towards(p.shoulder, elbow, 0.75)]);
-    blob(skin, () => ctx.arc(hand.x, hand.y, FIST, 0, Math.PI * 2));
+  const drawArm = ({ top, hand, elbow }, skin, sleeve) => {
+    limb([skin, 4.5, top, elbow, hand], [sleeve, 6.5, top, towards(top, elbow, 0.75)]);
   };
   const drawLeg = ({ top, knee, foot }, skin, cloth) => {
     limb([skin, 5, top, knee, foot], [skin, 4.5, foot, { x: foot.x + 4, y: foot.y + 0.5 }], [cloth, 8, top, towards(top, knee, 0.8)]);
   };
 
   // The natai, the reel the spare string is wound on.
-  const reel = { x: ANCHOR.x + 18, y: FLOOR - 11 };
-  limb(['#d9a35c', 2.5, reel, { x: reel.x, y: FLOOR - 1 }]);
-  ctx.beginPath(); ctx.moveTo(reel.x - 4, reel.y - 6); ctx.lineTo(ANCHOR.x, ANCHOR.y);
-  ctx.strokeStyle = '#d8d8e0'; ctx.lineWidth = 0.75; ctx.stroke();
-  blob('#ff9f43', () => ctx.arc(reel.x, reel.y, 8, 0, Math.PI * 2));
+  limb(['#d9a35c', 2.5, REEL, { x: REEL.x, y: FLOOR - 1 }]);
+  blob('#ff9f43', () => ctx.arc(REEL.x, REEL.y, 8, 0, Math.PI * 2));
   for (const turn of [0, Math.PI / 2]) {
     const cx = Math.cos(flyer.spool + turn) * 7.5, cy = Math.sin(flyer.spool + turn) * 7.5;
-    line(reel.x - cx, reel.y - cy, reel.x + cx, reel.y + cy, INK);
+    line(REEL.x - cx, REEL.y - cy, REEL.x + cx, REEL.y + cy, INK);
   }
 
   // Scarf tail, behind everything: it swings late.
@@ -727,6 +721,22 @@ function drawFlyer() {
   drawArm(p.near, SKIN, SHIRT);
 }
 
+// Drawn after my string, so the fingers close over it and hide where it ends.
+function drawGrip(color) {
+  const { near, far, end } = flyerPose();
+  ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.quadraticCurveTo((end.x + REEL.x) / 2, (end.y + REEL.y) / 2 + 3, REEL.x - 6, REEL.y - 5);
+  ctx.strokeStyle = '#d8d8e0'; ctx.lineWidth = 0.75; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.lineTo(ANCHOR.x, ANCHOR.y); outlined(color, 3);
+  for (const [{ hand, turn }, skin] of [[far, SHADE], [near, SKIN]]) {
+    ctx.save(); ctx.translate(hand.x, hand.y); ctx.rotate(turn); // x runs along the string
+    blob(skin, () => ctx.roundRect(-4.5, -FIST, 9, 2 * FIST, 3.5));
+    ctx.lineWidth = 0.9; // fingers, then the thumb over them
+    ctx.beginPath(); for (const x of [-1.5, 1.5]) { ctx.moveTo(x, FIST); ctx.lineTo(x, -1); } ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-3.5, -1.5); ctx.quadraticCurveTo(0, 0.5, 3, -2); ctx.stroke();
+    ctx.restore();
+  }
+}
+
 const MIN_TEXT = 14; // CSS pixels
 function text(s, y, size, color = '#fff') {
   size = Math.max(size, MIN_TEXT * cssPx);
@@ -755,7 +765,7 @@ function draw() {
   drawSides();
 
   const cutLoose = state === 'over' && hit && !frozen;
-  drawRoof(); drawFlyer(); // before every string, so none is hidden
+  drawRoof(); drawFlyer(); // before every string, so only the fists hide any
 
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1);
@@ -776,6 +786,7 @@ function draw() {
     && (calm.matches || Math.floor(warning / 0.07) % 2 === 0);
   if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(kite); }
   else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
+  drawGrip(mine);
   const angle = cutLoose ? spinOf(kite)
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);

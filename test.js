@@ -383,26 +383,63 @@ const assert = require('assert');
   // My string starts in the flyer's hand: one point, both drawn and checked for cuts.
   const grip = await page.evaluate(() => {
     reset(); state = 'play'; spawnIn = 1e9; rivals.push(makeRival());
-    let checked, drawn; const fists = [];
-    const cross = intersect, cord = string, arc = ctx.arc;
+    let checked, drawn;
+    const cross = intersect, cord = string;
     intersect = (a, ...rest) => { checked = a; return cross(a, ...rest); };
     string = (a, b, sag, colour, width) => { if (b === kite) drawn = a; cord(a, b, sag, colour, width); };
-    ctx.arc = function (x, y, radius, ...rest) { if (radius === FIST) fists.push({ x, y }); arc.call(this, x, y, radius, ...rest); };
     step(); draw();
-    intersect = cross; string = cord; ctx.arc = arc;
+    intersect = cross; string = cord; const p = flyerPose(), fists = [p.near.hand, p.far.hand];
     return { checked, drawn, held: fists.some(f => Math.hypot(f.x - checked.x, f.y - checked.y) <= FIST), above: H - checked.y };
   });
   assert.deepStrictEqual(grip.drawn, grip.checked, 'drawn from the point that decides cuts');
   assert(grip.held && grip.above > 20, `that point is in the hand: ${JSON.stringify(grip)}`);
   assert.deepStrictEqual(await page.evaluate(() => {
     reset();
-    const order = [], person = drawFlyer, kiteString = string;
+    const order = [], person = drawFlyer, kiteString = string, fists = drawGrip;
+    drawGrip = (...args) => { order.push('fists'); fists(...args); };
     drawFlyer = (...args) => { order.push('flyer'); person(...args); };
     string = (...args) => { order.push('string'); kiteString(...args); };
     draw();
-    drawFlyer = person; string = kiteString;
+    drawFlyer = person; string = kiteString; drawGrip = fists;
     return order;
-  }), ['flyer', 'string'], 'drawn behind the string, so no crossing is ever hidden');
+  }), ['flyer', 'string', 'fists'], 'the string is in front of the flyer, the fingers in front of the string');
+
+  // Holding: both fists on the string, its end and the spool's thread inside the lower one, arms below the chin.
+  const hold = await page.evaluate(() => {
+    const out = {}, { stroke } = ctx;
+    const cord = (q, end) => { // how far q is from the string as drawn, from its end through ANCHOR to the kite
+      const c = bend(ANCHOR, kite, sagOf(kite.vy)), path = [end, ANCHOR]; let best = 1e9;
+      for (let i = 1; i <= 400; i++) { const u = i / 400, v = 1 - u; path.push({ x: v * v * ANCHOR.x + 2 * u * v * c.x + u * u * kite.x, y: v * v * ANCHOR.y + 2 * u * v * c.y + u * u * kite.y }); }
+      for (let i = 1; i < path.length; i++) for (let j = 0; j <= 20; j++) { const p = towards(path[i - 1], path[i], j / 20); best = Math.min(best, Math.hypot(p.x - q.x, p.y - q.y)); }
+      return best;
+    };
+    for (const [name, playing, hold, vy] of [['idle', false, false, 0], ['pull', true, true, -200], ['release', true, false, 200]]) for (const y of [70, 280, 480]) {
+      reset(); held = false; state = playing ? 'play' : 'ready'; held = hold; kite.y = y; kite.vy = vy;
+      for (let i = 0; i < 120; i++) animateFlyer(1 / 60);
+      const frames = out[`${name} ${y}`] = [];
+      for (let i = 0; i < 48; i++) {
+        clock += 1 / 60; animateFlyer(1 / 60);
+        const p = flyerPose(), low = p.near.hand.y > p.far.hand.y ? p.near : p.far;
+        frames.push({ off: Math.max(cord(p.near.hand, p.end), cord(p.far.hand, p.end)), apart: Math.hypot(p.near.hand.x - p.far.hand.x, p.near.hand.y - p.far.hand.y),
+          joined: Math.hypot(p.end.x - low.hand.x, p.end.y - low.hand.y), grip: Math.hypot(p.far.hand.x - ANCHOR.x, p.far.hand.y - ANCHOR.y),
+          chin: Math.min(...[p.near, p.far].flatMap(a => [a.hand.y - FIST, a.elbow.y - 4])) - (p.skull.y + 12.5) });
+      }
+      // No string colour left showing where the string ends: every pixel near the end is under the fist.
+      const count = () => { const [x, y] = [offX + ANCHOR.x * scale, offY + ANCHOR.y * scale], r = Math.round(2.5 * scale);
+        const { data } = ctx.getImageData(x - r, y - r, 2 * r, 2 * r); let n = 0; for (let i = 0; i < data.length; i += 4) if (data[i + 2] > 200 && data[i] < 120 || data[i] > 235 && data[i + 1] > 190 && data[i + 2] < 90) n++; return n; };
+      draw(); frames[0].blunt = count();
+    }
+    reset(); return out;
+  });
+  for (const [pose, frames] of Object.entries(hold)) {
+    const worst = (key, pick) => pick(...frames.map(f => f[key]));
+    assert(worst('off', Math.max) < 1.5, `${pose}: both fists on the string: ${worst('off', Math.max).toFixed(2)}`);
+    assert(worst('apart', Math.min) > 8 && worst('apart', Math.max) < 16, `${pose}: two separate fists, close together: ${worst('apart', Math.min).toFixed(1)}-${worst('apart', Math.max).toFixed(1)}`);
+    assert(worst('joined', Math.max) < 0.01, `${pose}: string and spool thread meet in the lower fist: ${worst('joined', Math.max)}`);
+    assert(worst('grip', Math.max) === 0, `${pose}: a fist exactly on the grip point`);
+    assert(worst('chin', Math.min) >= 0, `${pose}: arms below the chin: ${worst('chin', Math.min).toFixed(1)}`);
+    assert.strictEqual(frames[0].blunt, 0, `${pose}: no string end showing over the hand`);
+  }
 
   // The flyer: every frame of a long, random game, with holds, releases, cuts, deaths and restarts.
   await page.evaluate(() => {
@@ -450,12 +487,9 @@ const assert = require('assert');
   assert(range(p => p.hip.x) < 1.5 && range(p => p.hip.y) < 2, 'hips almost still');
   for (const leg of ['nearLeg', 'farLeg']) assert(range(p => p[leg].foot.x) + range(p => p[leg].foot.y) < 0.01, 'feet planted');
   assert(mean(acts.idle, 'knee') < 175, 'knees bent');
-  for (const hand of ['near', 'far']) {
-    const back = settled.pull.map(f => acts.grip.x - f.p[hand].hand.x);
-    assert(Math.max(...back) > 8 && Math.min(...back) < 1, 'short tugs toward the chest');
-    assert(back.filter((v, i) => i && v > back[i - 1] && v >= back[i + 1]).length >= 2, 'quick tugs');
-  }
-  assert(settled.pull.some(f => Math.abs(f.p.near.hand.x - f.p.far.hand.x) > 7), 'hand over hand, not together');
+  const back = settled.pull.map(f => acts.grip.x - f.p.near.hand.x);
+  assert(Math.max(...back) > 12 && Math.max(...back) - Math.min(...back) > 3, 'short tugs toward the belly');
+  assert(back.filter((v, i) => i && v > back[i - 1] && v >= back[i + 1]).length >= 2, 'quick tugs');
   assert(settled.pull.every(f => f.p.nod < -0.4 && f.spool === settled.pull[0].spool), 'looks up at the kite, spool still');
   assert(settled.release.at(-1).p.nod > -0.1 && settled.release.at(-1).spool > settled.release[0].spool + 2, 'relaxed, spool turning');
   const halfway = [0, 1, 2, 3].map(i => acts.parts.findIndex(f => f[i] > 0.5));
@@ -685,12 +719,12 @@ const assert = require('assert');
   await still.goto('file://' + __dirname + '/index.html');
   const paint = () => still.evaluate(() => {
     const only = (...keep) => { // a picture of just these
-      const real = [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawRoof, drawKite, text, string, outlined], none = () => {};
-      const [a, c, r, s] = real; drawFlyer = drawRoof = drawKite = text = string = outlined = none;
+      const real = [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawGrip, drawRoof, drawKite, text, string, outlined], none = () => {};
+      const [a, c, r, s] = real; drawFlyer = drawGrip = drawRoof = drawKite = text = string = outlined = none;
       drawAside = keep.includes('sky') ? a : none; drawClouds = keep.includes('sky') ? c : none;
       drawRooftops = keep.includes('roofs') ? r : none; drawSides = keep.includes('roofs') ? () => { const l = sides.lines; sides.lines = []; s(); sides.lines = l; } : none;
       draw(); const picture = canvas.toDataURL();
-      [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawRoof, drawKite, text, string, outlined] = real;
+      [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawGrip, drawRoof, drawKite, text, string, outlined] = real;
       return picture;
     };
     skyAt = 0; return { roofs: only('roofs'), sky: only('sky'), frozen, state };
