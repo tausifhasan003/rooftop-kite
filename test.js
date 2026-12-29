@@ -387,10 +387,10 @@ const assert = require('assert');
     const cross = intersect, cord = string, arc = ctx.arc;
     intersect = (a, ...rest) => { checked = a; return cross(a, ...rest); };
     string = (a, b, sag, colour, width) => { if (b === kite) drawn = a; cord(a, b, sag, colour, width); };
-    ctx.arc = function (x, y, radius, ...rest) { if (radius === 4.5) fists.push({ x, y }); arc.call(this, x, y, radius, ...rest); };
+    ctx.arc = function (x, y, radius, ...rest) { if (radius === FIST) fists.push({ x, y }); arc.call(this, x, y, radius, ...rest); };
     step(); draw();
     intersect = cross; string = cord; ctx.arc = arc;
-    return { checked, drawn, held: fists.some(f => Math.hypot(f.x - checked.x, f.y - checked.y) <= 4.5), above: H - checked.y };
+    return { checked, drawn, held: fists.some(f => Math.hypot(f.x - checked.x, f.y - checked.y) <= FIST), above: H - checked.y };
   });
   assert.deepStrictEqual(grip.drawn, grip.checked, 'drawn from the point that decides cuts');
   assert(grip.held && grip.above > 20, `that point is in the hand: ${JSON.stringify(grip)}`);
@@ -404,107 +404,100 @@ const assert = require('assert');
     return order;
   }), ['flyer', 'string'], 'drawn behind the string, so no crossing is ever hidden');
 
-  // Kite-flyer animation: alternate tugs while holding, relaxed arms and a turning spool on release.
-  const motion = await page.evaluate(() => {
-    reset(); state = 'play'; held = false; Object.assign(flyer, { pose: 0, phase: 0, spool: 0 });
-    const frames = [];
-    const run = (seconds, hold) => {
-      held = hold;
-      for (let i = 0; i < seconds * 60; i++) {
-        animateFlyer(1 / 60);
-        frames.push({ hold, pose: flyer.pose, spool: flyer.spool, tilt: headTilt(), hands: handsOf() });
-      }
-    };
-    run(0.5, false); run(1.2, true); run(0.5, false); run(0.1, true); run(0.1, false); run(0.3, true);
-    held = false;
-    let uncovered = 0;
-    for (let pose = 0; pose <= 1; pose += 0.05) {
-      for (let phase = 0; phase < 7; phase += 0.05) {
-        Object.assign(flyer, { pose, phase });
-        if (!handsOf().some(h => Math.hypot(h.x - ANCHOR.x, h.y - ANCHOR.y) <= 4.5)) uncovered++;
-      }
-    }
-    return { frames, uncovered, grip: ANCHOR };
+  // The flyer: every frame of a long, random game, with holds, releases, cuts, deaths and restarts.
+  await page.evaluate(() => {
+    window.film = (seconds, each = () => {}) => Array.from({ length: Math.round(seconds * 60) }, (_, i) => {
+      each(i); if (!calm.matches) clock += 1 / 60; animateFlyer(1 / 60); // as frame() does
+      const p = flyerPose();
+      return { p, arms: flyer.arms.pull, spool: flyer.spool, holding: [p.near, p.far].some(a => Math.hypot(a.hand.x - ANCHOR.x, a.hand.y - ANCHOR.y) <= FIST) };
+    });
+    window.rest = () => { reset(); held = false; film(2); };
   });
-  assert.strictEqual(motion.uncovered, 0, 'a hand always holds the point the string starts from');
-  const jumps = motion.frames.slice(1).flatMap((f, i) =>
-    f.hands.map((h, k) => Math.hypot(h.x - motion.frames[i].hands[k].x, h.y - motion.frames[i].hands[k].y)));
-  assert(Math.max(...jumps) <= 2, `smooth: a hand moved ${Math.max(...jumps).toFixed(1)}px in one frame`);
-  const pulling = motion.frames.slice(50, 102), resting = motion.frames.slice(130, 132)[0];
-  for (const k of [0, 1]) {
-    const back = pulling.map(f => motion.grip.x - f.hands[k].x);
-    assert(Math.max(...back) > 7 && Math.min(...back) < 1, 'short tugs toward the chest');
-    const tugs = back.filter((v, i) => i > 0 && i < back.length - 1 && v > back[i - 1] && v >= back[i + 1]).length;
-    assert(tugs >= 2, `quick tugs, got ${tugs}`);
-  }
-  assert(pulling.some(f => Math.abs(f.hands[0].x - f.hands[1].x) > 6), 'hand over hand, not together');
-  assert(pulling.every(f => f.tilt < -0.4 && f.spool === pulling[0].spool), 'looks up at the kite, spool still');
-  assert(resting.pose < 0.05 && resting.tilt > -0.2, 'relaxed after release');
-  assert(motion.frames[131].spool > motion.frames[110].spool + 1, 'spool turns as string goes out');
+  const dropped = await page.evaluate(() => {
+    let seed = 99; const chance = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    rest();
+    const frames = film(400, () => {
+      if (chance() < 0.05) held = !held;
+      if (state === 'play') { if (chance() < 0.02) score++; if (chance() < 0.005) { state = 'over'; hit = chance() < 0.8 ? { x: 100, y: 400 } : null; } }
+      else if (chance() < 0.03) { reset(); state = 'play'; }
+    });
+    rest();
+    return [frames.filter(f => !f.holding).length, frames.filter(f => !Object.values(f.p.skull).every(Number.isFinite)).length];
+  });
+  assert.deepStrictEqual(dropped, [0, 0], 'a hand always holds the point the string starts from');
 
-  await page.evaluate(() => { reset(); state = 'play'; spawnIn = 1e9; });
-  await page.keyboard.down('Space');
-  await page.waitForTimeout(400);
-  assert(await page.evaluate(() => flyer.pose > 0.9), 'the game loop runs the animation');
-  await page.keyboard.up('Space');
-  await page.waitForTimeout(400);
-  assert(await page.evaluate(() => flyer.pose < 0.1), 'and lets it relax');
+  const acts = await page.evaluate(() => {
+    const angle = (a, j, b) => Math.abs(Math.atan2(a.y - j.y, a.x - j.x) - Math.atan2(b.y - j.y, b.x - j.x)) * 180 / Math.PI;
+    const bend = v => Math.min(v, 360 - v);
+    const brief = f => ({ ...f, elbow: bend(angle(f.p.shoulder, f.p.near.elbow, f.p.near.hand)),
+      knee: bend(angle(f.p.nearLeg.top, f.p.nearLeg.knee, f.p.nearLeg.foot)) });
+    rest(); const idle = film(1).map(brief);
+    state = 'play'; kite.y = 200; held = true; const pull = film(1.5).map(brief);
+    // Order and shape of the change of pose after letting go.
+    held = false; const parts = [];
+    const release = film(1, () => parts.push(FOLLOW.map(([part]) => flyer[part].reach))).map(brief);
+    rest(); return { idle, pull, release, parts, tall: FLOOR - (idle[30].p.skull.y - 13), grip: ANCHOR };
+  });
+  assert(acts.tall / 47 > 1.4 && acts.tall / 47 < 1.6, `about 1.5x the old 47: ${acts.tall.toFixed(1)}`);
+  const mean = (list, key) => list.reduce((sum, f) => sum + f[key], 0) / list.length;
+  const settled = { pull: acts.pull.slice(40), release: acts.release.slice(40) };
+  assert(mean(settled.release, 'elbow') > mean(settled.pull, 'elbow') + 20, 'elbows bend to pull, open to reach');
+  assert(mean(acts.idle, 'knee') < 175 && mean(settled.pull, 'knee') < mean(acts.idle, 'knee') - 5, 'knees bend, more when pulling');
+  for (const hand of ['near', 'far']) {
+    const back = settled.pull.map(f => acts.grip.x - f.p[hand].hand.x);
+    assert(Math.max(...back) > 8 && Math.min(...back) < 1, 'short tugs toward the chest');
+    assert(back.filter((v, i) => i && v > back[i - 1] && v >= back[i + 1]).length >= 2, 'quick tugs');
+  }
+  assert(settled.pull.some(f => Math.abs(f.p.near.hand.x - f.p.far.hand.x) > 7), 'hand over hand, not together');
+  assert(settled.pull.every(f => f.p.nod < -0.4 && f.spool === settled.pull[0].spool), 'looks up at the kite, spool still');
+  assert(settled.release.at(-1).p.nod > -0.1 && settled.release.at(-1).spool > settled.release[0].spool + 2, 'relaxed, spool turning');
+  const halfway = [0, 1, 2, 3].map(i => acts.parts.findIndex(f => f[i] > 0.5));
+  assert(halfway.every((f, i) => !i || f > halfway[i - 1]) && halfway[3] < 30, `arms, then body, head, scarf: frames ${halfway}`);
+  const change = acts.parts.slice(1).map((f, i) => f[0] - acts.parts[i][0]), peak = change.indexOf(Math.max(...change));
+  assert(peak > 0 && change[0] < change[peak] * 0.9 && change[peak + 8] < change[peak] / 2 && Math.min(...change) >= 0, 'eases in and out');
+  const steps = [...acts.idle, ...acts.pull, ...acts.release].map(f => f.p);
+  for (const point of [p => p.near.hand, p => p.skull, p => p.hip, p => p.near.elbow]) {
+    const jumpiest = Math.max(...steps.slice(1).map((p, i) => Math.hypot(point(p).x - point(steps[i]).x, point(p).y - point(steps[i]).y)));
+    assert(jumpiest <= 3, `smooth: moved ${jumpiest.toFixed(1)}px in one frame`);
+  }
 
   // Reactions: a hop on a cut, a slump when cut, neither in the way of the next run.
-  await page.evaluate(() => {
-    // Where the head is actually drawn, and whether a fist covers the string's starting point.
-    window.drawnFlyer = () => {
-      const arc = ctx.arc; let head, holding = false;
-      ctx.arc = function (x, y, radius, ...rest) {
-        const at = this.getTransform().transformPoint({ x, y });
-        const wx = (at.x - offX) / scale, wy = (at.y - offY) / scale;
-        if (radius === 6 && x === 0 && y === 0) head = wy;
-        if (radius === 4.5 && Math.hypot(wx - ANCHOR.x, wy - ANCHOR.y) <= 4.5) holding = true;
-        arc.call(this, x, y, radius, ...rest);
-      };
-      draw();
-      ctx.arc = arc;
-      return { head, holding };
-    };
-    window.watch = seconds => Array.from({ length: Math.round(seconds * 60) }, () => { react(1 / 60); return drawnFlyer(); });
-    window.cutOne = () => {
-      reset(); held = false; state = 'play'; spawnIn = 1e9; kite.y = 300; kite.vy = -100;
-      react(0);
-      rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: 0, cut: false });
-      step();
-    };
-    window.getCut = () => { reset(); held = false; react(0); state = 'over'; hit = { x: 100, y: 400 }; };
-  });
   const reactions = () => page.evaluate(() => {
-    reset(); const still = drawnFlyer().head;
-    cutOne(); const hop = watch(0.6).map(f => ({ up: still - f.head, holding: f.holding }));
-    getCut(); const slump = watch(0.6).map(f => ({ down: f.head - still, holding: f.holding }));
-    reset(); state = 'play'; state = 'over'; hit = null; const fall = watch(0.3).map(f => f.head - still);
-    reset(); const after = drawnFlyer().head - still;
-    return { score: 1, hop, slump, fall, after };
+    rest(); const still = flyerPose();
+    state = 'play'; kite.y = 200; film(0.6); const ready = flyerPose();
+    score++; const hop = film(0.8).map(f => ({ up: still.nearLeg.foot.y - f.p.nearLeg.foot.y, fist: ready.far.hand.y - f.p.far.hand.y, holding: f.holding }));
+    state = 'over'; hit = { x: 100, y: 400 }; const slump = film(0.8).map(f => ({ down: f.p.skull.y - ready.skull.y, nod: f.p.nod, holding: f.holding }));
+    reset(); state = 'play'; const back = film(0.6).at(-1).p.skull.y - ready.skull.y;
+    rest(); state = 'over'; hit = null; const fall = film(0.5).map(f => f.p.skull.y - still.skull.y);
+    rest(); return { hop, slump, back, fall };
   });
   const moving = await reactions();
-  const ups = moving.hop.map(f => f.up);
-  assert(Math.max(...ups) > 5, `jumps on a cut: ${Math.max(...ups)}`);
-  assert(ups.slice(24).every(u => Math.abs(u) < 0.01), 'and lands within 0.4s');
-  assert(moving.slump[2].down < moving.slump[18].down && moving.slump[18].down > 3, 'slumps quickly, not instantly');
+  assert(Math.max(...moving.hop.map(f => f.up)) > 7, 'both feet leave the ledge on a cut');
+  assert(Math.max(...moving.hop.map(f => f.fist)) > 25, 'throws an arm up');
+  assert(moving.hop.slice(34).every(f => Math.abs(f.up) < 0.01), 'and lands within 0.6s');
+  assert(moving.slump[2].down < moving.slump[24].down && moving.slump[24].down > 4 && moving.slump[24].nod > 0.3, 'slumps within 0.4s, not instantly');
   assert([...moving.hop, ...moving.slump].every(f => f.holding), 'never lets go of the string');
-  assert(moving.fall.every(d => Math.abs(d) < 0.01), 'no slump for hitting the roof');
-  assert(Math.abs(moving.after) < 0.01, 'restart is upright at once');
+  assert(Math.abs(moving.back) < 1.5, 'stands up again as the next run starts');
+  assert(moving.fall.every(d => Math.abs(d) < 1.5), 'no slump for hitting the roof');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const calmed = await reactions();
-  assert(calmed.hop.every(f => Math.abs(f.up) < 0.01), 'reduced motion: no jump');
-  assert(calmed.slump[0].down > 3 && calmed.slump.every(f => f.down === calmed.slump[0].down), 'reduced motion: still pose, no movement');
+  assert(calmed.hop.every(f => f.up === 0) && calmed.hop[0].fist > 25, 'reduced motion: cheers without jumping');
+  assert(calmed.slump[0].down > 4 && calmed.slump.every(f => f.down === calmed.slump[0].down), 'reduced motion: still pose, no movement');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // In the running game the slump plays during the death freeze, and restart is no later than before.
-  await page.evaluate(() => { getCut(); frozen = 0.5; });
+  // In the running game: the loop drives it, the slump plays during the death freeze, restart is no later.
+  await page.evaluate(() => { rest(); state = 'play'; spawnIn = 1e9; });
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(() => flyer.arms.pull > 0.9), 'the game loop runs the animation');
+  await page.keyboard.up('Space');
+  await page.evaluate(() => { reset(); state = 'over'; hit = { x: 100, y: 400 }; frozen = 0.5; });
   await page.waitForTimeout(350);
-  assert(await page.evaluate(() => frozen > 0 && flyer.slump > 0.8), 'slumps while the crossing is shown');
+  assert(await page.evaluate(() => frozen > 0 && flyer.arms.slump > 0.8), 'slumps while the crossing is shown');
   await page.waitForTimeout(400);
   await page.keyboard.press('Space');
-  assert.deepStrictEqual(await page.evaluate(() => [state, flyer.slump]), ['play', 0], 'restart at once');
+  assert.strictEqual(await page.evaluate(() => state), 'play', 'restart at once');
 
   // Reduced motion: scenery, tails, tugs, spool and tumbling hold still; the game itself still moves.
   const moves = async reducedMotion => {
@@ -570,6 +563,8 @@ const assert = require('assert');
           const top = (y - m.actualBoundingBoxAscent) * t.d + t.f, bottom = (y + m.actualBoundingBoxDescent) * t.d + t.f;
           if (left < 0 || right > canvas.width || top < 0 || bottom > canvas.height) problems.push(`${name}: "${s}" runs off screen`);
           for (const b of boxes) if (top < b.bottom && bottom > b.top) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
+          const { skull } = flyerPose(), reach = 14 * scale;
+          if (left < offX + skull.x * scale + reach && bottom > offY + skull.y * scale - reach) problems.push(`${name}: "${s}" touches the flyer`);
           boxes.push({ s, top, bottom });
           fill.call(this, s, x, y);
         };

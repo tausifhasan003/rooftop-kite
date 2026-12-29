@@ -58,7 +58,7 @@ function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false;
-  Object.assign(flyer, { cheer: 0, slump: 0, cuts: 0 });
+  Object.assign(flyer, { cheer: 0, cuts: 0 });
 }
 
 function makeRival() {
@@ -297,104 +297,177 @@ function drawRooftops() {
 
 // The flyer stands on a ledge in the bottom corner, holding my string. Looks only:
 // nothing here moves the point the string starts from.
-const TUG = 8, TUG_SECONDS = 0.4; // px each hand pulls; time for one pull by each
-// pose: 0 relaxed, 1 pulling. cheer: seconds of jump left. slump: 0 upright, 1 dejected.
-const flyer = { pose: 0, phase: 0, spool: 0, cheer: 0, slump: 0, cuts: 0 };
-const CHEER_SECONDS = 0.35, HOP = 7;
+const FLOOR = H - 8, FIST = 5.5;
+const TUG = 9, TUG_SECONDS = 0.4; // px each hand pulls; time for one pull by each
+const CHEER_SECONDS = 0.55, HOP = 9;
 
-// Reactions watch the game and never feed back into it. They run through the death freeze.
-function react(dt) {
+// Three amounts, 0 to 1, describe a pose: pulling, reaching out, slumped (all 0 is idle).
+// The arms ease towards what the game asks for, the body follows the arms, and so on.
+const FOLLOW = [['arms', 28], ['body', 22], ['head', 18], ['scarf', 13]]; // part, quickness
+const flyer = { phase: 0, spool: 0, cheer: 0, cuts: 0 }; // cheer: seconds of jump left
+for (const [part] of FOLLOW) flyer[part] = { pull: 0, reach: 0, slump: 0, speed: { pull: 0, reach: 0, slump: 0 } };
+
+// Watches the game and never feeds back into it. Runs through the death freeze.
+function animateFlyer(dt) {
+  const playing = state === 'play', pulling = held && playing;
+  let goal = { pull: +pulling, reach: +(playing && !held), slump: +(state === 'over' && !!hit) };
+  for (const [part, quickness] of FOLLOW) {
+    const now = flyer[part];
+    for (const k of ['pull', 'reach', 'slump']) {
+      if (calm.matches) { now[k] = goal[k]; now.speed[k] = 0; continue; }
+      // A critically damped spring: starts gently, ends gently, never overshoots.
+      const off = now[k] - goal[k], push = (now.speed[k] + quickness * off) * dt, fade = Math.exp(-quickness * dt);
+      now[k] = goal[k] + (off + push) * fade;
+      now.speed[k] = (now.speed[k] - quickness * push) * fade;
+    }
+    goal = now;
+  }
   if (score > flyer.cuts && !flyer.cheer) flyer.cheer = CHEER_SECONDS;
   flyer.cuts = score;
   flyer.cheer = Math.max(0, flyer.cheer - dt);
-  const down = state === 'over' && hit ? 1 : 0;
-  flyer.slump = calm.matches ? down : flyer.slump + (down - flyer.slump) * Math.min(1, dt * 12);
-}
-
-const hopOf = () => calm.matches || state === 'over' || !flyer.cheer ? 0
-  : HOP * Math.sin(Math.PI * (1 - flyer.cheer / CHEER_SECONDS));
-
-function animateFlyer(dt) {
-  const pulling = held && state === 'play';
-  if (calm.matches) { flyer.pose = pulling ? 1 : 0; return; }
-  flyer.pose += ((pulling ? 1 : 0) - flyer.pose) * Math.min(1, dt * 10);
+  if (calm.matches) return;
   if (pulling) flyer.phase += dt / TUG_SECONDS * Math.PI * 2;
-  else if (state === 'play') flyer.spool += dt * 12 * (1 - flyer.pose); // paying string out
+  flyer.spool += dt * 12 * flyer.arms.reach; // paying string out
 }
 
-// Half a cycle apart, so one fist is always on the string's starting point.
+const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+
+// The jump as it was `late` seconds ago: dip, hop with an arm thrown up, soft landing.
+function jump(late = 0) {
+  if (!flyer.cheer) return { lift: 0, dip: 0, arm: 0 };
+  if (calm.matches) return { lift: 0, dip: 0, arm: 1 };
+  const u = 1 - (flyer.cheer + late) / CHEER_SECONDS, air = Math.max(0, Math.min(1, (u - 0.2) / 0.55));
+  const dip = Math.sin(Math.PI * Math.max(0, Math.min(1, u / 0.2))) + Math.sin(Math.PI * Math.max(0, Math.min(1, (u - 0.75) / 0.25)));
+  return { lift: HOP * 4 * air * (1 - air), dip: 3 * dip, arm: smooth(u / 0.25) * (1 - smooth((u - 0.7) / 0.3)) };
+}
+
+const towards = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+const offset = (p, x, y, angle) => ({ x: p.x + x * Math.cos(angle) - y * Math.sin(angle), y: p.y + x * Math.sin(angle) + y * Math.cos(angle) });
+
+// Elbow or knee between two points, for two bones of this length. side picks which way it bends.
+function joint(a, b, bone, side) {
+  const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+  const out = Math.sqrt(Math.max(0, bone * bone - d * d / 4)) * side;
+  return { x: (a.x + b.x) / 2 - dy / d * out, y: (a.y + b.y) / 2 + dx / d * out };
+}
+
+// Hand over hand, half a cycle apart, so one fist is always on the string's starting point.
 function handsOf() {
-  return [0, Math.PI].map(offset => {
-    const a = flyer.phase + offset;
-    const back = TUG * flyer.pose * (1 - Math.cos(a)) / 2;
-    const over = Math.max(0, -Math.sin(a)) * 1.5 * flyer.pose; // the returning hand passes over
+  return [0, Math.PI].map(half => {
+    const a = flyer.phase + half;
+    const back = TUG * flyer.arms.pull * (1 - Math.cos(a)) / 2;
+    const over = Math.max(0, -Math.sin(a)) * 1.5 * flyer.arms.pull; // the returning hand passes over
     return { x: ANCHOR.x - back, y: ANCHOR.y + back * 0.25 - over };
   });
 }
 
-const flyerX = () => ANCHOR.x - 19 + 4 * flyer.pose; // leans in to pull, back to reach out
-
-// Looks ahead when resting, up at the kite when pulling.
-function headTilt() {
-  const up = Math.max(-0.75, Math.atan2(kite.y - (H - 49), kite.x - flyerX()) * 0.75);
-  return -0.1 * (1 - flyer.pose) + up * flyer.pose;
+// Hips and shoulders for a set of pose amounts, `late` seconds behind the hands.
+function trunk({ pull, reach, slump }, late) {
+  const { lift, dip, arm } = jump(late);
+  const beat = Math.sin(2 * (flyer.phase - late / TUG_SECONDS * Math.PI * 2)) * pull; // give with each tug
+  const breath = Math.sin(clock * 2.2 - late * 4) * 0.6 * (1 - pull);
+  const lean = 0.06 - 0.16 * pull + 0.06 * reach + 0.2 * slump + 0.1 * arm + beat * 0.02;
+  const hip = { x: 22 + 2 * pull - 4.5 * reach + 3 * arm, y: FLOOR - 20 + 3 * pull + 0.5 * reach + 4 * slump + dip + beat * 0.7 - lift };
+  return { hip, lean, lift, shoulder: offset(hip, 0, -21 + breath, lean) };
 }
 
+function flyerPose() {
+  const { arms, body, head, scarf } = flyer, cheer = jump();
+  const { hip, lean, lift, shoulder } = trunk(body, 0.03);
+  // Head and scarf hang from the shoulders but trail behind where the shoulders are now.
+  const drag = (part, late) => { const was = trunk(part, late).shoulder; return { x: was.x - shoulder.x, y: was.y - shoulder.y }; };
+  const headDrag = drag(head, 0.06), tail = drag(scarf, 0.12);
+  const skull = { x: shoulder.x + 1.5 - head.pull + 3 * head.slump + headDrag.x * 0.5, y: shoulder.y - 13.5 + 3 * head.slump + headDrag.y * 0.4 };
+  // Looks ahead when resting, up at the kite when pulling, down when cut.
+  const up = Math.max(-0.6, Math.atan2(kite.y - skull.y, kite.x - skull.x) * 0.6);
+  const nod = -0.05 + (up + 0.05) * Math.max(head.pull, cheer.arm) + 0.5 * head.slump;
+
+  let [near, far] = handsOf();
+  near = towards(near, ANCHOR, Math.min(1, 5 * cheer.arm)); // one hand cheers, this one keeps the string
+  far = towards(far, offset(shoulder, 14, -27, 0), cheer.arm);
+  far = towards(far, ANCHOR, Math.min(1, 5 * arms.slump)); // cut: this one keeps it, the other hangs
+  near = towards(near, { x: hip.x + 4, y: hip.y + 5 }, arms.slump);
+  const arm = hand => ({ hand, elbow: joint(shoulder, hand, 12, 1) });
+  const leg = (x, dx) => {
+    const top = { x: hip.x + dx, y: hip.y }, foot = { x, y: FLOOR - 3 - lift };
+    return { top, foot, knee: joint(top, foot, 10, -1) };
+  };
+  return { hip, lean, shoulder, skull, nod, tail, near: arm(near), far: arm(far), nearLeg: leg(15, -2.5), farLeg: leg(28, 2.5) };
+}
+
+const SKIN = '#b9784f', SHADE = '#96603f', SHIRT = '#f4efe2', LUNGI = '#3f8f7a', SCARF = '#e0523f';
+
 function drawFlyer() {
-  const x = flyerX(), lift = hopOf(), sag = flyer.slump;
-  const shift = 3 * sag - lift; // how far the body is below its usual height
-  const towards = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-  const [right, left] = handsOf();
-  const near = towards(right, ANCHOR, Math.min(1, sag * 3)); // still holds the string
-  const far = towards(left, { x: x - 2, y: H - 22 }, sag);   // drops limp at the side when cut
-  const limb = (color, width, ...points) => {
-    ctx.beginPath(); ctx.moveTo(...points[0]);
-    for (const point of points.slice(1)) ctx.lineTo(...point);
-    ctx.lineJoin = 'round'; outlined(color, width); ctx.lineJoin = 'miter'; // no spiky elbows
+  const p = flyerPose(), won = flyer.cheer > 0, lost = flyer.arms.slump > 0.5;
+  // Round-ended strokes: [colour, width, ...points], inked together so joints have no seams.
+  const limb = (...parts) => {
+    ctx.lineCap = ctx.lineJoin = 'round';
+    for (const ink of [true, false]) for (const [color, width, ...points] of parts) {
+      ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y);
+      for (const q of points.slice(1)) ctx.lineTo(q.x, q.y);
+      ctx.strokeStyle = ink ? INK : color; ctx.lineWidth = width + (ink ? 3 : 0); ctx.stroke();
+    }
+    ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
   };
   const blob = (color, path) => {
     ctx.beginPath(); path(); ctx.fillStyle = color; ctx.fill();
     ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
   };
-  const arm = (color, shoulderX, hand) => {
-    const sy = H - 39 + shift, dx = hand.x - shoulderX, dy = hand.y - sy;
-    const bend = Math.sqrt(Math.max(0, 81 - (dx * dx + dy * dy) / 4)) * (hand === far ? 1 - sag : 1); // two 9px bones
-    limb(color, 2.5, [shoulderX, sy], [shoulderX + dx / 2, sy + dy / 2 + bend], [hand.x, hand.y]);
-    blob(color, () => ctx.arc(hand.x, hand.y, hand === far ? 4.5 - 1.5 * sag : 4.5, 0, Math.PI * 2));
+  const drawArm = ({ hand, elbow }, skin, sleeve) => {
+    limb([skin, 4.5, p.shoulder, elbow, hand], [sleeve, 6.5, p.shoulder, towards(p.shoulder, elbow, 0.75)]);
+    blob(skin, () => ctx.arc(hand.x, hand.y, FIST, 0, Math.PI * 2));
   };
+  const drawLeg = ({ top, knee, foot }, skin, cloth) => {
+    limb([skin, 5, top, knee, foot], [skin, 4.5, foot, { x: foot.x + 4, y: foot.y + 0.5 }], [cloth, 8, top, towards(top, knee, 0.8)]);
+  };
+
   // Ledge.
-  ctx.fillStyle = '#2b2940'; ctx.fillRect(view.left, H - 8, 72 - view.left, 8);
-  ctx.fillStyle = '#e9cf8e'; ctx.fillRect(view.left, H - 8, 72 - view.left, 2);
+  ctx.fillStyle = '#2b2940'; ctx.fillRect(view.left, FLOOR, 80 - view.left, 8);
+  ctx.fillStyle = '#e9cf8e'; ctx.fillRect(view.left, FLOOR, 80 - view.left, 2);
 
   // The natai, the reel the spare string is wound on.
-  const reel = { x: ANCHOR.x + 6, y: H - 15 };
-  limb('#d9a35c', 2, [reel.x, reel.y], [reel.x, H - 8]);
-  ctx.beginPath(); ctx.moveTo(reel.x, reel.y - 5); ctx.lineTo(ANCHOR.x, ANCHOR.y);
+  const reel = { x: ANCHOR.x + 18, y: FLOOR - 11 };
+  limb(['#d9a35c', 2.5, reel, { x: reel.x, y: FLOOR - 1 }]);
+  ctx.beginPath(); ctx.moveTo(reel.x - 4, reel.y - 6); ctx.lineTo(ANCHOR.x, ANCHOR.y);
   ctx.strokeStyle = '#d8d8e0'; ctx.lineWidth = 0.75; ctx.stroke();
-  blob('#ff9f43', () => ctx.arc(reel.x, reel.y, 5.5, 0, Math.PI * 2));
+  blob('#ff9f43', () => ctx.arc(reel.x, reel.y, 8, 0, Math.PI * 2));
   for (const turn of [0, Math.PI / 2]) {
-    const cx = Math.cos(flyer.spool + turn) * 5, cy = Math.sin(flyer.spool + turn) * 5;
+    const cx = Math.cos(flyer.spool + turn) * 7.5, cy = Math.sin(flyer.spool + turn) * 7.5;
     line(reel.x - cx, reel.y - cy, reel.x + cx, reel.y + cy, INK);
   }
 
-  if (sag <= 0.5) arm('#8f5a3a', x + 1, far);
-  limb('#b9784f', 2.5, [x - 3, H - 14 + shift], [ANCHOR.x - 22, H - 8 - lift]);
-  limb('#b9784f', 2.5, [x + 3, H - 14 + shift], [ANCHOR.x - 12, H - 8 - lift]);
+  // Scarf tail, behind everything: it swings late.
+  const nape = offset(p.shoulder, -5, -2, p.lean), sway = Math.sin(clock * 2.6) * 1.2;
+  const mid = { x: nape.x - 6 + p.tail.x * 0.9, y: nape.y + 7 + p.tail.y * 0.5 };
+  limb([SCARF, 4.5, nape, mid, { x: nape.x - 8 + p.tail.x * 1.8 + sway, y: nape.y + 16 + p.tail.y * 1.1 }]);
+
+  drawArm(p.far, SHADE, '#cfc8b8');
+  drawLeg(p.farLeg, SHADE, '#2f7262');
+  drawLeg(p.nearLeg, SKIN, LUNGI);
+  limb([SHIRT, 15, offset(p.shoulder, 0, 5, p.lean), offset(p.hip, 0, -5, p.lean)]);
+  limb([LUNGI, 9, offset(p.hip, -3.5, -1, p.lean), offset(p.hip, 3.5, -1, p.lean)]); // folded lungi
+  limb([SCARF, 4.5, offset(p.shoulder, -6, -1, p.lean), offset(p.shoulder, 1, 1.5, p.lean), offset(p.shoulder, 6.5, -1, p.lean)]);
+
   ctx.save();
-  ctx.translate(0, shift);
-  blob('#3f8f7a', () => { ctx.moveTo(x - 5, H - 27); ctx.lineTo(x + 5, H - 27); ctx.lineTo(x + 7, H - 13); ctx.lineTo(x - 7, H - 13); ctx.closePath(); }); // lungi
-  blob('#f4efe2', () => ctx.roundRect(x - 6, H - 43, 12, 17, 4)); // shirt
-  limb('#e0523f', 3, [x - 5, H - 42], [x + 2, H - 36], [x + 4, H - 28]); // red gamchha
-  ctx.save();
-  ctx.translate(x + sag, H - 49 + 2 * sag);
-  ctx.rotate(headTilt() + (0.75 - headTilt()) * sag); // chin down when cut
-  blob('#b9784f', () => ctx.arc(0, 0, 6, 0, Math.PI * 2)); // head
-  blob(INK, () => ctx.arc(-1, -2, 6, Math.PI * 0.8, Math.PI * 1.95)); // hair
-  ctx.fillStyle = INK; ctx.fillRect(2.5, -1.5, 1.8, 1.8); // eye
+  ctx.translate(p.skull.x, p.skull.y); ctx.rotate(p.nod);
+  blob(SKIN, () => ctx.arc(12, 2, 2.2, 0, Math.PI * 2)); // nose
+  blob(SKIN, () => ctx.arc(0, 0, 12.5, 0, Math.PI * 2)); // head
+  ctx.fillStyle = SKIN; ctx.fillRect(9, 0.5, 3, 3); // joins the nose on
+  blob(INK, () => { // hair: a round cap with a fringe
+    ctx.arc(-0.5, -0.5, 13, Math.PI * 0.78, Math.PI * 1.88);
+    ctx.quadraticCurveTo(7, -8.5, 1, -5.5); ctx.quadraticCurveTo(-3, -4, -4, 2); ctx.quadraticCurveTo(-6, 6, -9.5, 8);
+  });
+  blob(SKIN, () => ctx.arc(-3.5, 2.5, 2.6, 0, Math.PI * 2)); // ear
+  ctx.fillStyle = '#d8875f'; ctx.beginPath(); ctx.arc(4, 5, 2.2, 0, Math.PI * 2); ctx.fill(); // cheek
+  ctx.strokeStyle = ctx.fillStyle = INK; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+  const curve = (x, y, wide, bend) => { ctx.beginPath(); ctx.moveTo(x - wide, y); ctx.quadraticCurveTo(x, y + bend, x + wide, y); ctx.stroke(); };
+  if (lost) { curve(6.8, 0.5, 1.8, 1.6); curve(8.2, 7.8, 2, -2.4); line(4.2, -3.2, 8.8, -4.8, INK); }
+  else if (won) { curve(6.8, 0, 1.9, -3); ctx.beginPath(); ctx.arc(7.8, 4.8, 2.8, 0, Math.PI); ctx.fill(); }
+  else { ctx.beginPath(); ctx.ellipse(6.8, -0.5, 1.4, 2.2, 0, 0, Math.PI * 2); ctx.fill(); curve(8, 6, 1.9, 1.6); }
+  ctx.lineCap = 'butt';
   ctx.restore();
-  ctx.restore();
-  if (sag > 0.5) arm('#8f5a3a', x - 1, far); // in front, or a hanging arm can't be seen
-  arm('#b9784f', x + 3, near);
+
+  drawArm(p.near, SKIN, SHIRT);
 }
 
 const MIN_TEXT = 14; // CSS pixels
@@ -496,7 +569,7 @@ function frame(now) {
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
   keepBest();
-  react(dt);
+  animateFlyer(dt);
   if (state === 'play') {
     for (const tip of TIPS) {
       if (tip.left !== null) tip.left -= dt;
@@ -506,7 +579,6 @@ function frame(now) {
   if (frozen) frozen = Math.max(0, frozen - dt);
   else {
     if (!calm.matches) clock += dt; // clouds, rooftops, tails
-    animateFlyer(dt);
     skyAt += Math.max(-dt / FADE_SECONDS, Math.min(dt / FADE_SECONDS, skyFor(score) - skyAt));
     if (state === 'over') afterDeath(dt);
   }
