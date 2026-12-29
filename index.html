@@ -15,7 +15,7 @@
 <body>
 <canvas id="c"></canvas>
 <script>
-// Fixed portrait world, letterboxed, so phone and desktop play the same.
+// Fixed portrait playing area, so phone and desktop play the same. Scenery fills the rest of the screen.
 const W = 360, H = 640, DT = 1 / 120;
 // Tuning
 const LIFT = 1350, GRAVITY = 700, MAX_V = 220, TOP = 70, ROOF = 500;
@@ -133,15 +133,20 @@ function afterDeath(dt) {
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 let scale = 1, offX = 0, offY = 0;
+const view = { left: 0, right: W, top: 0 }; // edges of the screen, in world units
+let cssPx = 1; // world units per CSS pixel
 
 function resize() {
-  // 3x screens are capped at 2x: less than half the pixels to repaint every frame.
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // At most 2x, and about 4 million pixels on big sharp monitors: all of them repaint every frame.
+  const dpr = Math.min(window.devicePixelRatio || 1, 2,
+    Math.max(1, Math.sqrt(4e6 / (canvas.clientWidth * canvas.clientHeight || 1))));
   canvas.width = canvas.clientWidth * dpr;
   canvas.height = canvas.clientHeight * dpr;
   scale = Math.min(canvas.width / W, canvas.height / H);
   offX = (canvas.width - W * scale) / 2;
-  offY = (canvas.height - H * scale) / 2;
+  offY = canvas.height - H * scale; // spare height is sky, so strings still reach the ground
+  view.left = -offX / scale; view.right = W - view.left; view.top = -offY / scale;
+  cssPx = dpr / scale;
 }
 
 function line(x1, y1, x2, y2, color) {
@@ -218,13 +223,16 @@ function drawClouds() {
   ctx.fillStyle = 'rgba(255, 236, 220, 0.14)';
   for (const [x0, y, size, speed] of CLOUDS) {
     const span = W + 160;
-    const x = ((x0 - clock * speed) % span + span) % span - 80;
-    ctx.beginPath();
-    for (const [dx, dy, rx, ry] of [[0, 0, 42, 13], [-18, -9, 22, 15], [14, -12, 26, 18]]) {
-      ctx.moveTo(x + (dx + rx) * size, y + dy * size);
-      ctx.ellipse(x + dx * size, y + dy * size, rx * size, ry * size, 0, 0, Math.PI * 2);
+    let x = ((x0 - clock * speed) % span + span) % span - 80;
+    while (x - span > view.left - 80) x -= span;
+    for (; x < view.right + 80; x += span) {
+      ctx.beginPath();
+      for (const [dx, dy, rx, ry] of [[0, 0, 42, 13], [-18, -9, 22, 15], [14, -12, 26, 18]]) {
+        ctx.moveTo(x + (dx + rx) * size, y + dy * size);
+        ctx.ellipse(x + dx * size, y + dy * size, rx * size, ry * size, 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
     }
-    ctx.fill();
   }
 }
 
@@ -272,9 +280,11 @@ function drawBuilding(layer, x, [w, top, item, color]) {
 function drawRooftops() {
   for (const layer of LAYERS) {
     const span = layer.buildings.reduce((sum, b) => sum + b[0], 0);
-    for (let x = -(clock * layer.speed % span); x < W; ) {
+    let x = -(clock * layer.speed % span);
+    while (x > view.left) x -= span;
+    while (x < view.right) {
       for (const b of layer.buildings) {
-        if (x < W && x + b[0] > 0) drawBuilding(layer, x, b);
+        if (x < view.right && x + b[0] > view.left) drawBuilding(layer, x, b);
         x += b[0];
       }
     }
@@ -349,8 +359,8 @@ function drawFlyer() {
     blob(color, () => ctx.arc(hand.x, hand.y, hand === far ? 4.5 - 1.5 * sag : 4.5, 0, Math.PI * 2));
   };
   // Ledge.
-  ctx.fillStyle = '#2b2940'; ctx.fillRect(0, H - 8, 72, 8);
-  ctx.fillStyle = '#e9cf8e'; ctx.fillRect(0, H - 8, 72, 2);
+  ctx.fillStyle = '#2b2940'; ctx.fillRect(view.left, H - 8, 72 - view.left, 8);
+  ctx.fillStyle = '#e9cf8e'; ctx.fillRect(view.left, H - 8, 72 - view.left, 2);
 
   // The natai, the reel the spare string is wound on.
   const reel = { x: ANCHOR.x + 6, y: H - 15 };
@@ -383,7 +393,9 @@ function drawFlyer() {
   arm('#b9784f', x + 3, near);
 }
 
+const MIN_TEXT = 14; // CSS pixels
 function text(s, y, size, color = '#fff') {
+  size = Math.max(size, MIN_TEXT * cssPx);
   ctx.fillStyle = color; ctx.textAlign = 'center';
   ctx.font = `bold ${size}px system-ui, sans-serif`;
   ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineJoin = 'round';
@@ -391,15 +403,18 @@ function text(s, y, size, color = '#fff') {
   ctx.fillText(s, W / 2, y);
 }
 
+// Rivals fade in at the edge of play and out once their string is past my hand, so a
+// wide screen neither shows them early nor has them pop in and out.
+const visibility = r => Math.max(0, Math.min(1, (W + 14 - r.x) / 24, (r.x + 180) / 60));
+
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(scale, 0, 0, scale, offX, offY);
   ctx.save();
-  ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
-  const sky = ctx.createLinearGradient(0, 0, 0, ROOF);
+  const sky = ctx.createLinearGradient(0, view.top, 0, ROOF);
   skyColors(skyAt).forEach((color, i) => sky.addColorStop([0, 0.6, 1][i], color));
-  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = sky; ctx.fillRect(view.left, view.top, view.right - view.left, H - view.top);
   drawClouds();
   drawRooftops();
 
@@ -411,10 +426,12 @@ function draw() {
   for (const r of rivals) {
     // Red = rising (dangerous), grey = falling (safe), dim = cut.
     const color = r.cut ? '#8a8a9c' : r.vy < 0 ? '#ff5a4f' : '#c9d0da';
+    ctx.globalAlpha = visibility(r);
     if (r.cut) loose(r);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
     drawKite(r, color, r.cut ? r.spin || 0 : tilt(r.vy), r.w * 4);
   }
+  ctx.globalAlpha = 1;
   const up = state !== 'over' && rising();
   const mine = up ? '#ffd23f' : '#4fc3f7';
   // Two white blinks in the last quarter second before the ceiling turns the kite blue.
@@ -434,12 +451,12 @@ function draw() {
     for (const tip of TIPS) if (tip.left > 0) text(tip.words, tip.y, 18, tip.color);
   }
   if (state === 'ready') {
-    text('Hold to be rising when strings cross', 575, 18);
+    text('Hold to be rising when strings cross', 540, 18);
   }
   if (state === 'over') {
     if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }
     // After a cut, keep the words below the kites, or up top if the crossing is down there.
-    const y = !hit ? 280 : hit.y > 490 ? 130 : 545;
+    const y = !hit ? 280 : hit.y > 455 ? 130 : 510; // clear of the flyer too
     text(hit ? 'String cut!' : 'Hit the rooftops!', y, 34);
     if (hit) text(kite.vy > 0 ? 'You were falling, rival was rising'
                               : "You weren't rising, rival was rising", y + 32, 17);

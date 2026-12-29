@@ -506,6 +506,69 @@ const assert = require('assert');
   await page.keyboard.press('Space');
   assert.deepStrictEqual(await page.evaluate(() => [state, flyer.slump]), ['play', 0], 'restart at once');
 
+  // Every screen: filled edge to edge, nothing stretched, same game, readable text.
+  const SCREENS = [[390, 844], [820, 1180], [1180, 820], [800, 450], [1920, 1080]];
+  const results = [];
+  for (const [width, height] of SCREENS) {
+    const size = `${width}x${height}`;
+    const screen = await browser.newPage({ viewport: { width, height } });
+    screen.on('pageerror', e => errors.push(e.message));
+    await screen.goto('file://' + __dirname + '/index.html');
+    const seen = await screen.evaluate(() => {
+      reset(); draw();
+      const paint = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+      const w = canvas.width - 1, h = canvas.height - 1;
+      const filled = [[0, 0], [w, 0], [0, h], [w, h], [0, h >> 1], [w, h >> 1], [w >> 1, 0]].every(([x, y]) => paint(x, y) === 255);
+      // Words in each situation: CSS size, and whether they stay on screen and off each other.
+      const problems = [], fill = ctx.fillText, dpr = canvas.width / innerWidth;
+      const read = (name, setup) => {
+        reset(); for (const tip of TIPS) tip.left = null;
+        setup();
+        const boxes = [];
+        ctx.fillText = function (s, x, y) {
+          const m = this.measureText(s), t = this.getTransform(), px = parseFloat(this.font.match(/([\d.]+)px/)[1]) * t.a / dpr;
+          if (px < 13.95) problems.push(`${name}: "${s}" is ${px.toFixed(1)}px`);
+          const left = (x - m.width / 2) * t.a + t.e, right = (x + m.width / 2) * t.a + t.e;
+          const top = (y - m.actualBoundingBoxAscent) * t.d + t.f, bottom = (y + m.actualBoundingBoxDescent) * t.d + t.f;
+          if (left < 0 || right > canvas.width || top < 0 || bottom > canvas.height) problems.push(`${name}: "${s}" runs off screen`);
+          for (const b of boxes) if (top < b.bottom && bottom > b.top) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
+          boxes.push({ s, top, bottom });
+          fill.call(this, s, x, y);
+        };
+        draw();
+        ctx.fillText = fill;
+      };
+      read('ready', () => {});
+      read('lessons', () => { state = 'play'; beaten = true; for (const tip of TIPS) tip.left = 1; });
+      for (const y of [300, 600]) read('cut at ' + y, () => { state = 'over'; beaten = true; hit = { x: 100, y }; });
+      read('roof', () => { state = 'over'; kite.y = 520; });
+      // The same seeded game, played by the same rule of thumb.
+      let seed = 4242; const random = Math.random;
+      Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+      reset(); state = 'play'; const log = [];
+      for (let i = 0; i < 60 * 120; i++) {
+        held = kite.y > 300; step();
+        if (state === 'over') { log.push(i); state = 'play'; hit = null; }
+      }
+      Math.random = random; held = false;
+      return { filled, problems, game: JSON.stringify([log, score, kite, rivals]),
+        play: [W * scale <= canvas.width + 1, H * scale <= canvas.height + 1] };
+    });
+    assert(seen.filled, `${size}: picture reaches every edge`);
+    assert.deepStrictEqual(seen.problems, [], `${size}: text`);
+    assert.deepStrictEqual(seen.play, [true, true], `${size}: the whole playing area is visible`);
+    // Rivals appear at the same moment everywhere: a wider screen gives no earlier warning.
+    assert.deepStrictEqual(await screen.evaluate(() => [W + 30, W + 14, W - 10, 100, -110, -180].map(x => +visibility({ x }).toFixed(2))),
+      [0, 0, 1, 1, 1, 0], `${size}: rivals fade in at the edge of play`);
+    results.push(seen.game);
+    await screen.close();
+  }
+  assert(results.every(r => r === results[0]), 'the same game on every screen');
+  const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });
+  await big.goto('file://' + __dirname + '/index.html');
+  assert(await big.evaluate(() => canvas.width * canvas.height < 4.1e6 && canvas.width >= innerWidth), 'big monitors: pixels capped');
+  await big.close();
+
   // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
   const context = await browser.newContext({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: { width: 390, height: 844 } });
   const phone = await context.newPage();
