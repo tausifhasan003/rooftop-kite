@@ -130,7 +130,21 @@ function tumble(k, dt) {
 
 // Reduced motion: only the kites, their strings and changes of pose or colour are left.
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const spinOf = k => calm.matches ? 0 : k.spin || 0;
+
+// Where a loose kite is drawn: it swings, rocks and turns as it drops, each one its own way.
+// Only the picture moves; the game still drops it straight.
+let flairSeed = 1 + Math.floor(Math.random() * 2147483646); // its own dice, so looks never change what spawns
+const flair = (a, b) => a + (flairSeed = flairSeed * 16807 % 2147483647) / 2147483647 * (b - a);
+function falling(k) {
+  if (calm.matches || !k.spin) return { x: k.x, y: k.y, angle: 0 };
+  const f = k.fall || (k.fall = { swing: flair(10, 24), rate: flair(3.5, 6.5), phase: flair(0, 7), drift: flair(-25, 25),
+                                  turn: (flair(0, 1) < 0.5 ? -1 : 1) * flair(1.5, 7), rock: flair(0.4, 1.1), lift: flair(3, 10) });
+  const t = k.spin / 14, ease = Math.min(1, t * 3); // t: seconds it has been falling
+  const beat = f.rate * t + f.phase, swing = Math.sin(beat);
+  return { x: k.x + ease * f.swing * (swing - Math.sin(f.phase)) + f.drift * t,
+           y: k.y - ease * f.lift * Math.abs(swing), // each swing catches the air
+           angle: f.turn * t + ease * f.rock * Math.cos(beat) };
+}
 
 // What still moves once the run is over. Cosmetic only.
 function afterDeath(dt) {
@@ -821,9 +835,10 @@ function draw() {
     // Red = rising (dangerous), grey = falling (safe), dim = cut.
     const color = r.cut ? '#8a8a9c' : r.vy < 0 ? '#ff5a4f' : '#c9d0da';
     ctx.globalAlpha = visibility(r);
-    if (r.cut) loose(r);
+    const p = r.cut ? falling(r) : r;
+    if (r.cut) loose(p);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
-    drawKite(r, color, r.cut ? spinOf(r) : tilt(r.vy), r.w * 4);
+    drawKite(p, color, r.cut ? p.angle : tilt(r.vy), r.w * 4);
   }
   ctx.globalAlpha = 1;
   const up = state !== 'over' && rising();
@@ -832,12 +847,13 @@ function draw() {
   const warning = atTop - (CEILING_GRACE - FLASH);
   const blink = up && held && kite.y <= TOP && warning >= 0 && atTop < CEILING_GRACE
     && (calm.matches || Math.floor(warning / 0.07) % 2 === 0);
-  if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(kite); }
+  const me = cutLoose ? falling(kite) : kite;
+  if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(me); }
   else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
   drawGrip(mine);
-  const angle = cutLoose ? spinOf(kite)
+  const angle = cutLoose ? me.angle
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
-  drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
+  drawKite(me, blink ? '#ffffff' : mine, angle, 0);
 
   let noteBox = null;
   if (note && state === 'play' && best < NEWCOMER_BEST) {
@@ -852,7 +868,10 @@ function draw() {
   }
   if (state === 'play' && best < NEWCOMER_BEST) {
     const lines = outline(kite, tilt(kite.vy), ANCHOR);
-    for (const r of rivals) lines.push(...outline(r, r.cut ? spinOf(r) : tilt(r.vy), r.cut ? null : anchorOf(r)));
+    for (const r of rivals) {
+      const p = r.cut ? falling(r) : r;
+      lines.push(...outline(p, r.cut ? p.angle : tilt(r.vy), r.cut ? null : anchorOf(r)));
+    }
     // Also clear of the score and the mute button.
     const boxes = [{ left: W / 2 - 50, right: W / 2 + 50, top: view.top, bottom: 94 },
                    { left: view.right - 56 * cssPx, right: view.right, top: view.top, bottom: view.top + 56 * cssPx }];

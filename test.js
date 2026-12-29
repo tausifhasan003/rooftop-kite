@@ -159,6 +159,53 @@ const assert = require('assert');
   assert(await teller.evaluate(() => note === null && state === 'play'), 'gone after about a second');
   await teller.close();
 
+  // Cut kites flutter down, each its own way. Only the picture does: the game drops them straight.
+  const falls = await browser.newPage();
+  falls.on('pageerror', e => errors.push(e.message));
+  await falls.goto('file://' + __dirname + '/index.html');
+  const fall = () => falls.evaluate(() => {
+    frame = () => {};
+    const paint = drawKite;
+    let seen;
+    drawKite = (k, color, angle) => seen.push([k.x, k.y, angle]);
+    const run = () => {
+      reset(); state = 'over'; hit = { x: 100, y: 400 }; kite.vy = 0;
+      rivals.push({ x: 250, y: 200, vy: 0, vx: 60, w: 2, cut: true });
+      const path = [], logic = [];
+      for (let i = 0; i < 40; i++) {
+        afterDeath(1 / 30); seen = []; draw(); path.push(seen);
+        logic.push([rivals[0].x, rivals[0].y, kite.x, kite.y]);
+      }
+      return { path, logic };
+    };
+    const one = run(), two = run();
+    drawKite = paint;
+    // How far a drawn path strays from the straight line between its ends.
+    const bent = (path, who) => {
+      const p = path.map(s => s[who]), a = p[0], b = p[p.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      return Math.max(...p.map(q => Math.abs((b[0] - a[0]) * (a[1] - q[1]) - (a[0] - q[0]) * (b[1] - a[1])) / len));
+    };
+    const apart = who => Math.max(...one.path.map((s, i) => Math.hypot(s[who][0] - two.path[i][who][0], s[who][1] - two.path[i][who][1])));
+    const step = (p, who) => Math.max(...p.slice(1).map((s, i) => Math.hypot(s[who][0] - p[i][who][0], s[who][1] - p[i][who][1])));
+    return {
+      bent: [bent(one.path, 0), bent(one.path, 1)], apart: [apart(0), apart(1)], jump: Math.max(step(one.path, 0), step(one.path, 1)),
+      sinks: one.path.every((s, i) => i === 0 || s[0][1] > one.path[i - 1][0][1] && s[1][1] > one.path[i - 1][1][1]),
+      sameLogic: JSON.stringify(one.logic) === JSON.stringify(two.logic),
+      end: one.logic[39].map(Math.round),
+      angles: one.path[39].map(s => s[2]),
+      offLogic: Math.max(...one.path.map((s, i) => Math.hypot(s[0][0] - one.logic[i][0], s[0][1] - one.logic[i][1]))),
+    };
+  });
+  const lively = await fall();
+  assert(Math.min(...lively.bent) > 5 && Math.min(...lively.apart) > 5, `not a straight line, not the same twice: ${JSON.stringify(lively)}`);
+  assert(lively.sinks && lively.jump < 25, `always sinking, no jumps: ${lively.jump}`);
+  // The game itself: 40 thirtieths of a second at 60 and 70 px/s across and 180 px/s down.
+  assert(lively.sameLogic && JSON.stringify(lively.end) === JSON.stringify([170, 440, 107, 540]), `the game still drops them straight: ${lively.end}`);
+  await falls.emulateMedia({ reducedMotion: 'reduce' });
+  const still = await fall();
+  assert(still.offLogic === 0 && still.angles.every(a => a === 0) && Math.max(...still.apart) === 0, 'reduced motion: straight down, no turning');
+  await falls.close();
+
   // While someone's best is under 10, words beside the kite say what its colour means.
   const words = await browser.newPage({ viewport: { width: 390, height: 844 } });
   words.on('pageerror', e => errors.push(e.message));
@@ -682,7 +729,7 @@ const assert = require('assert');
   };
   const normal = await moves('no-preference');
   for (const key of ['scenery', 'tugs', 'spool']) assert(normal[key] > 0, `${key} moves normally`);
-  assert.deepStrictEqual(normal.tumbling, [3, 2], 'cut kites spin normally');
+  assert(normal.tumbling.every(angle => angle !== 0), 'cut kites turn normally');
   assert(normal.sway !== 0 && normal.flutter !== 0, 'flutters normally');
   assert.deepStrictEqual(await moves('reduce'), {
     scenery: 0, tugs: 0, spool: 0, kiteMoved: true, tumbling: [0, 0], flutter: 0, sway: 0, fell: true,
