@@ -183,6 +183,28 @@ const assert = require('assert');
     return notCut;
   }), [], 'holding for a whole run without releasing ends in a cut');
 
+  // Variety: swing centres spread over the whole usable sky, gaps and the first arrival vary.
+  const spread = await page.evaluate(() => {
+    const rivalsMade = Array.from({ length: 5000 }, makeRival);
+    const random = Math.random;
+    const at = v => {
+      Math.random = () => v;
+      reset(); const first = spawnIn;
+      state = 'play'; elapsed = 40; spawnIn = 0; step();
+      return [first, spawnIn / gapFactor(elapsed)].map(n => +n.toFixed(2));
+    };
+    const [shortest, longest] = [at(0), at(0.999999)];
+    Math.random = random;
+    return {
+      top: Math.min(...rivalsMade.map(r => r.base - r.amp)), bottom: Math.max(...rivalsMade.map(r => r.base + r.amp)),
+      highest: Math.min(...rivalsMade.map(r => r.base)), lowest: Math.max(...rivalsMade.map(r => r.base)),
+      shortest, longest,
+    };
+  });
+  assert(spread.top >= 60 && spread.bottom <= 480, `swings stay in the sky: ${spread.top} to ${spread.bottom}`);
+  assert(spread.highest < 110 && spread.lowest > 430, `centres vary widely: ${spread.highest} to ${spread.lowest}`);
+  assert.deepStrictEqual([spread.shortest, spread.longest], [[0.3, 1.9], [1.2, 3.5]], 'first arrival and gaps vary');
+
   // Difficulty ramp. Math.random is fixed at 0.5: base speed 75, base gap 2.7s.
   const rivalAt = t => page.evaluate(t => {
     const random = Math.random; Math.random = () => 0.5;
@@ -268,10 +290,42 @@ const assert = require('assert');
     return stuck;
   }), [], 'every fastest rival can be beaten from any position');
 
+  // The awkward cases at top speed: extreme heights, alone and in pairs at the shortest gap.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const speed = 90 * speedFactor(RAMP_END), gap = 1.9 * gapFactor(RAMP_END);
+    const rival = (high, amp, w, t, behind = 0) => {
+      const base = high ? 60 + amp : 480 - amp;
+      return { x: W + 30 + speed * behind, base, y: base, vy: 0, vx: speed, amp, w, t, touching: false, cut: false };
+    };
+    const stuck = [];
+    const tryOut = (make, y, vy, label) => {
+      reseed(1); reset(); state = 'play'; elapsed = RAMP_END; spawnIn = 1e9;
+      rivals.push(...make()); kite.y = y; kite.vy = vy;
+      if (!survives(10)) stuck.push(label);
+    };
+    for (const high of [true, false]) for (const amp of [40, 90]) for (const w of [1.5, 3]) {
+      for (let t = 0; t < 6; t++) for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
+        tryOut(() => [rival(high, amp, w, t)], y, vy, ['one', high, amp, w, t, y, vy].join());
+      }
+    }
+    for (const first of [true, false]) for (const second of [true, false]) {
+      for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (const y of [90, 300, 470]) {
+        tryOut(() => [rival(first, 90, 3, a), rival(second, 90, 3, b, gap)], y, 0, ['two', first, second, a, b, y].join());
+      }
+    }
+    for (let n = 1; n <= 300; n++) {
+      reseed(n * 15485863);
+      const pair = [makeRival(), makeRival()];
+      pair.forEach((r, i) => { r.vx = speed; r.x += speed * gap * i; });
+      tryOut(() => pair.map(r => ({ ...r })), 300, 0, 'random ' + n);
+    }
+    return stuck;
+  }), [], 'extreme and close rivals can always be beaten or avoided');
+
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [];
     for (let n = 1; n <= 10; n++) {
-      reset(); reseed(n * 104729); state = 'play';
+      reseed(n * 104729); reset(); state = 'play';
       if (!survives(180) || elapsed < RAMP_END) stuck.push(n);
     }
     return stuck;

@@ -22,6 +22,8 @@ const LIFT = 1350, GRAVITY = 700, MAX_V = 220, TOP = 70, ROOF = 500;
 const CEILING_GRACE = 0.5, FLASH = 0.25; // seconds a hold stays "rising" at the top; warning blink
 const REFILL = 0.2; // seconds the button must be up to earn that time again
 const ANCHOR = { x: 20, y: H }, KITE_X = 200, RIVAL_REEL = 160;
+const SKY_TOP = 60, SKY_LOW = 480; // a rival's whole swing stays between these
+const GAP_MIN = 1.9, GAP_SPREAD = 1.6; // seconds between rivals before difficulty: 2.7 on average
 // Difficulty: unchanged for 20s of play, then a step every 15s, none after 2 minutes.
 // Each step makes new rivals 5% faster and the gap between them 5% shorter.
 const RAMP_START = 20, RAMP_EVERY = 15, RAMP_END = 120, SPEED_STEP = 0.05, GAP_STEP = 0.05;
@@ -44,13 +46,14 @@ let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cu
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.5; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0;
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0;
 }
 
 function makeRival() {
-  const base = 150 + Math.random() * 250;
+  const amp = 40 + Math.random() * 50;
+  const base = SKY_TOP + amp + Math.random() * (SKY_LOW - SKY_TOP - 2 * amp);
   return { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
-           amp: 40 + Math.random() * 50, w: 1.5 + Math.random() * 1.5,
+           amp, w: 1.5 + Math.random() * 1.5,
            t: Math.random() * 6, touching: false, cut: false };
 }
 
@@ -79,7 +82,7 @@ function step() {
   if (kite.y > ROOF) { state = 'over'; return; }
 
   spawnIn -= DT;
-  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (2.2 + Math.random()) * gapFactor(elapsed); }
+  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed); }
 
   for (const r of rivals) {
     r.x -= r.vx * DT;
