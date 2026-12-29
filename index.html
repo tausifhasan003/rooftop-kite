@@ -65,7 +65,7 @@ function makeRival() {
   const base = SKY_TOP + amp + Math.random() * (SKY_LOW - SKY_TOP - 2 * amp);
   return { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
            amp, w: 1.5 + Math.random() * 1.5,
-           t: Math.random() * 6, touching: false, cut: false };
+           t: Math.random() * 6, cut: false };
 }
 
 // Point where segments ab and cd cross, or null.
@@ -102,14 +102,12 @@ function step() {
     r.y = r.base + r.amp * Math.sin(r.w * r.t);
     r.vy = r.amp * r.w * Math.cos(r.w * r.t);
     const p = intersect(ANCHOR, kite, anchorOf(r), r);
-    // I cut only at first touch. A rising rival ends my run at any time while crossed,
-    // unless I am rising too.
+    // While strings are crossed: if I am rising I cut, even if the rival is too. Otherwise
+    // a rising rival ends my run.
     if (p) {
-      if (rising()) {
-        if (!r.touching) { r.cut = true; score++; }
-      } else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
+      if (rising()) { r.cut = true; score++; }
+      else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
     }
-    r.touching = !!p;
   }
   rivals = rivals.filter(r => r.x > -RIVAL_REEL - 20 && r.y < H + 40);
 }
