@@ -128,6 +128,89 @@ const assert = require('assert');
   await page.keyboard.up('Space');
   assert.strictEqual(await page.evaluate(() => held), false, 'release');
 
+  // Difficulty ramp. Math.random is fixed at 0.5: base speed 75, base gap 2.7s.
+  const rivalAt = t => page.evaluate(t => {
+    const random = Math.random; Math.random = () => 0.5;
+    reset(); state = 'play'; elapsed = t; spawnIn = 0; step();
+    Math.random = random;
+    return [+rivals[0].vx.toFixed(3), +spawnIn.toFixed(3)];
+  }, t);
+  const expected = n => [+(75 * (1 + 0.05 * n)).toFixed(3), +(2.7 * (1 - 0.05 * n)).toFixed(3)];
+  for (const [t, n] of [[0, 0], [19.9, 0], [20, 1], [34.9, 1], [35, 2], [50, 3], [65, 4], [80, 5], [95, 6], [110, 7]]) {
+    assert.deepStrictEqual(await rivalAt(t), expected(n), `ramp at ${t}s`);
+  }
+  for (const t of [119, 120, 125, 600]) assert.deepStrictEqual(await rivalAt(t), expected(7), `cap at ${t}s`);
+
+  assert.deepStrictEqual(await page.evaluate(() => {
+    reset();
+    const before = elapsed;
+    state = 'play'; spawnIn = 1e9; held = false;
+    for (let i = 0; i < 60; i++) step();
+    return [before, +elapsed.toFixed(3)];
+  }), [0, 0.5], 'only play time counts');
+
+  await page.evaluate(() => { reset(); elapsed = 200; state = 'over'; });
+  await page.keyboard.press('Space');
+  assert(await page.evaluate(() => elapsed < 1 && level(elapsed) === 0), 'restart resets the difficulty');
+
+  // Fairness: search for any way through, changing the button at most every 0.2s.
+  await page.evaluate(() => {
+    let seed;
+    Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    window.reseed = n => { seed = n; };
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed });
+    const load = s => {
+      kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
+      ({ score, spawnIn, elapsed, seed } = s); state = 'play';
+    };
+    window.survives = seconds => {
+      let paths = [snap()];
+      for (let n = 0; n < seconds * 5; n++) {
+        const next = new Map();
+        for (const path of paths) for (const hold of [true, false]) {
+          load(path); held = hold;
+          for (let i = 0; i < 24 && state === 'play'; i++) step();
+          if (state !== 'play') continue;
+          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score].join();
+          if (!next.has(key)) next.set(key, snap());
+        }
+        paths = [...next.values()]
+          .sort((a, b) => b.score - a.score || Math.abs(a.kite.y - 300) - Math.abs(b.kite.y - 300))
+          .slice(0, 40);
+        if (!paths.length) return false;
+      }
+      return true;
+    };
+  });
+
+  // The search must be able to say no: at the top (not rising), already crossed by a rising rival.
+  assert.strictEqual(await page.evaluate(() => {
+    reset(); reseed(1); state = 'play'; spawnIn = 1e9; kite.y = TOP;
+    rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, touching: true, cut: false });
+    return survives(2);
+  }), false, 'search detects a hopeless position');
+
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stuck = [];
+    for (let n = 1; n <= 40; n++) {
+      for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
+        reset(); reseed(n * 7919); state = 'play'; elapsed = 120; spawnIn = 1e9;
+        rivals.push(makeRival()); kite.y = y; kite.vy = vy;
+        if (!survives(8)) stuck.push({ n, y, vy });
+      }
+    }
+    return stuck;
+  }), [], 'every fastest rival can be beaten from any position');
+
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stuck = [];
+    for (let n = 1; n <= 10; n++) {
+      reset(); reseed(n * 104729); state = 'play';
+      if (!survives(180) || elapsed < RAMP_END) stuck.push(n);
+    }
+    return stuck;
+  }), [], 'whole games through the ramp and cap have a way through');
+
   assert.deepStrictEqual(errors, []);
   await browser.close();
   console.log('all checks passed');
