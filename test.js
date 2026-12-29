@@ -862,6 +862,24 @@ const assert = require('assert');
     assert(await game.evaluate(t => elapsed > t, before), `the game keeps running, ${name} storage`);
   }
 
+  // Embedded in another site's frame: after a click, Space plays and the page around stays put.
+  const serve = handler => new Promise(done => { const s = require('http').createServer(handler).listen(0, () => done(s)); });
+  const inner = await serve((q, a) => { a.setHeader('content-type', 'text/html'); a.end(require('fs').readFileSync(__dirname + '/index.html')); });
+  const outer = await serve((q, a) => { a.setHeader('content-type', 'text/html'); a.end(`<body style="margin:0;height:3000px"><iframe src="http://localhost:${inner.address().port}/" style="border:0;display:block;width:907px;height:510px"></iframe>`); });
+  const site = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  await site.goto(`http://127.0.0.1:${outer.address().port}/`);
+  const frame = site.frames()[1];
+  await frame.waitForFunction(() => typeof state !== 'undefined');
+  await site.mouse.click(450, 200);
+  await frame.evaluate(() => reset());
+  await site.keyboard.down('Space');
+  await site.waitForTimeout(150);
+  assert.strictEqual(await frame.evaluate(() => state), 'play', 'framed: Space plays after a click');
+  await site.keyboard.up('Space');
+  await site.waitForTimeout(400);
+  assert.strictEqual(await site.evaluate(() => scrollY), 0, 'framed: Space does not scroll the page around');
+  await site.close(); inner.close(); outer.close();
+
   assert.deepStrictEqual(errors, []);
   await browser.close();
   console.log('all checks passed');

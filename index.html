@@ -819,7 +819,8 @@ function press() {
 }
 function release() { held = false; }
 
-canvas.addEventListener('pointerdown', e => { e.preventDefault(); press(); });
+// preventDefault also stops the click giving a framed game the keyboard, so ask for it.
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); window.focus(); press(); });
 addEventListener('pointerup', release);
 addEventListener('pointercancel', release);
 addEventListener('blur', release);
