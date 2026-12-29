@@ -26,6 +26,17 @@ const ANCHOR = { x: 20, y: H }, KITE_X = 200, RIVAL_REEL = 160;
 // Each step makes new rivals 5% faster and the gap between them 5% shorter.
 const RAMP_START = 20, RAMP_EVERY = 15, RAMP_END = 120, SPEED_STEP = 0.05, GAP_STEP = 0.05;
 const level = t => t < RAMP_START ? 0 : Math.floor((Math.min(t, RAMP_END) - RAMP_START) / RAMP_EVERY) + 1;
+// Gentle start: rivals begin 30% slower with 50% longer gaps, easing to normal by 30s.
+const EASY_SECONDS = 30, EASY_SLOW = 0.3, EASY_GAP = 0.5;
+const ease = t => Math.max(0, 1 - t / EASY_SECONDS);
+const speedFactor = t => (1 + SPEED_STEP * level(t)) * (1 - EASY_SLOW * ease(t));
+const gapFactor = t => (1 - GAP_STEP * level(t)) * (1 + EASY_GAP * ease(t));
+// Colour lessons, each shown once. left = seconds of play still to show; null = not yet seen.
+const TIP_SECONDS = 3;
+const TIPS = [
+  { rising: true, words: 'YELLOW = you can cut', color: '#ffd23f', y: 555, left: null },
+  { rising: false, words: 'BLUE = you can be cut', color: '#4fc3f7', y: 582, left: null },
+];
 
 let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt, atTop, offFor; // skyAt: 0 sunset, 1 night, 2 dawn
 let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
@@ -38,7 +49,7 @@ function reset() {
 
 function makeRival() {
   const base = 150 + Math.random() * 250;
-  return { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * (1 + SPEED_STEP * level(elapsed)),
+  return { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
            amp: 40 + Math.random() * 50, w: 1.5 + Math.random() * 1.5,
            t: Math.random() * 6, touching: false, cut: false };
 }
@@ -68,7 +79,7 @@ function step() {
   if (kite.y > ROOF) { state = 'over'; return; }
 
   spawnIn -= DT;
-  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (2.2 + Math.random()) * (1 - GAP_STEP * level(elapsed)); }
+  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (2.2 + Math.random()) * gapFactor(elapsed); }
 
   for (const r of rivals) {
     r.x -= r.vx * DT;
@@ -252,8 +263,8 @@ function drawRooftops() {
   }
 }
 
-function text(s, y, size) {
-  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+function text(s, y, size, color = '#fff') {
+  ctx.fillStyle = color; ctx.textAlign = 'center';
   ctx.font = `bold ${size}px system-ui, sans-serif`;
   ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineJoin = 'round';
   ctx.strokeText(s, W / 2, y);
@@ -295,6 +306,9 @@ function draw() {
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
 
   text(score, 45, 36);
+  if (state === 'play') {
+    for (const tip of TIPS) if (tip.left > 0) text(tip.words, tip.y, 18, tip.color);
+  }
   if (state === 'ready') {
     text('Hold to be rising when strings cross', 575, 18);
   }
@@ -336,6 +350,12 @@ function frame(now) {
   acc += dt;
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
+  if (state === 'play') {
+    for (const tip of TIPS) {
+      if (tip.left !== null) tip.left -= dt;
+      else if (rising() === tip.rising) tip.left = TIP_SECONDS;
+    }
+  }
   if (frozen) frozen = Math.max(0, frozen - dt);
   else {
     clock += dt;

@@ -191,8 +191,19 @@ const assert = require('assert');
     return [+rivals[0].vx.toFixed(3), +spawnIn.toFixed(3)];
   }, t);
   const expected = n => [+(75 * (1 + 0.05 * n)).toFixed(3), +(2.7 * (1 - 0.05 * n)).toFixed(3)];
-  for (const [t, n] of [[0, 0], [19.9, 0], [20, 1], [34.9, 1], [35, 2], [50, 3], [65, 4], [80, 5], [95, 6], [110, 7]]) {
+  // The first 30s are gentler: 30% slower and 50% longer gaps at the start, easing away.
+  for (const [t, speed, gap] of [[0, 52.5, 4.05], [15, 63.75, 3.375], [20, 70.875, 2.993]]) {
+    const got = await rivalAt(t); // measured one physics step after t, hence the tolerance
+    assert(Math.abs(got[0] - speed) < 0.02 && Math.abs(got[1] - gap) < 0.002, `easy start at ${t}s: ${got}`);
+  }
+  for (const [t, n] of [[30, 1], [34.9, 1], [35, 2], [50, 3], [65, 4], [80, 5], [95, 6], [110, 7]]) {
     assert.deepStrictEqual(await rivalAt(t), expected(n), `ramp at ${t}s`);
+  }
+  let last = [0, Infinity];
+  for (let t = 0; t <= 130; t += 0.5) {
+    const now = await rivalAt(t);
+    assert(now[0] >= last[0] && now[1] <= last[1], `never gets easier again, at ${t}s`);
+    last = now;
   }
   for (const t of [119, 120, 125, 600]) assert.deepStrictEqual(await rivalAt(t), expected(7), `cap at ${t}s`);
 
@@ -328,6 +339,43 @@ const assert = require('assert');
     }
     return most <= 7;
   }), 'rivals do not pile up');
+
+  // Colour lessons: on the first rise and first fall, for 3s of play, once per visit.
+  const fresh = await browser.newPage();
+  fresh.on('pageerror', e => errors.push(e.message));
+  await fresh.goto('file://' + __dirname + '/index.html');
+  const tips = () => fresh.evaluate(() => {
+    const said = [], fill = ctx.fillText;
+    ctx.fillText = t => said.push(String(t));
+    draw();
+    ctx.fillText = fill;
+    return said.filter(t => t.includes('='));
+  });
+  const YELLOW = 'YELLOW = you can cut', BLUE = 'BLUE = you can be cut';
+  const dieAndRestart = async () => {
+    await fresh.evaluate(() => { state = 'over'; hit = { x: 100, y: 400 }; });
+    assert.deepStrictEqual(await tips(), [], 'no lesson over the death message');
+    await fresh.waitForTimeout(3500);
+    await fresh.keyboard.up('Space'); // a key already down cannot be pressed again
+    await fresh.keyboard.down('Space');
+    await fresh.waitForTimeout(100);
+  };
+  assert.deepStrictEqual(await tips(), [], 'nothing before playing');
+  await fresh.keyboard.down('Space');
+  await fresh.waitForTimeout(300);
+  assert.deepStrictEqual(await tips(), [YELLOW], 'first rise');
+  assert(await fresh.evaluate(() => state === 'play' && elapsed > 0.1), 'the game keeps running');
+  await dieAndRestart();
+  assert.deepStrictEqual(await tips(), [YELLOW], 'a lesson cut short by death carries on');
+  // Keep the kite alive for the rest of the check.
+  await fresh.evaluate(() => setInterval(() => { kite.y = 250; spawnIn = 1e9; rivals = []; }, 100));
+  await fresh.keyboard.up('Space');
+  await fresh.waitForTimeout(600);
+  assert.deepStrictEqual(await tips(), [YELLOW, BLUE], 'first fall');
+  await fresh.waitForTimeout(3200);
+  assert.deepStrictEqual(await tips(), [], 'short');
+  await dieAndRestart();
+  assert.deepStrictEqual(await tips(), [], 'not repeated after restart');
 
   assert.deepStrictEqual(errors, []);
   await browser.close();
