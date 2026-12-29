@@ -501,6 +501,54 @@ const assert = require('assert');
   await dieAndRestart();
   assert.deepStrictEqual(await tips(), [], 'not repeated after restart');
 
+  // Best score: saved on the device, announced when beaten, and harmless when storage fails.
+  const openGame = async setup => {
+    const context = await browser.newContext();
+    if (setup) await context.addInitScript(setup);
+    const game = await context.newPage();
+    game.on('pageerror', e => errors.push(e.message));
+    await game.goto('file://' + __dirname + '/index.html');
+    return game;
+  };
+  const bestLine = game => game.evaluate(() => {
+    const said = [], fill = ctx.fillText;
+    ctx.fillText = t => said.push(String(t));
+    draw();
+    ctx.fillText = fill;
+    return said.find(t => t.startsWith('Best'))
+      + (said.includes('New best!') ? ' | New best!' : '');
+  });
+  // A new run that reaches this score, with the game loop doing the bookkeeping.
+  const scoreRun = async (game, n) => {
+    await game.evaluate(n => { reset(); state = 'play'; spawnIn = 1e9; kite.y = 200; score = n; }, n);
+    await game.waitForTimeout(100);
+    return bestLine(game);
+  };
+  const saver = await openGame();
+  assert.strictEqual(await bestLine(saver), 'Best: 0', 'nothing saved yet');
+  assert.strictEqual(await scoreRun(saver, 3), 'Best: 3 | New best!', 'beating it');
+  await saver.evaluate(() => { state = 'over'; hit = { x: 100, y: 400 }; });
+  assert.strictEqual(await bestLine(saver), 'Best: 3 | New best!', 'still announced on the death screen');
+  await saver.reload();
+  assert.strictEqual(await bestLine(saver), 'Best: 3', 'kept after closing');
+  assert.strictEqual(await scoreRun(saver, 2), 'Best: 3', 'lower score');
+  assert.strictEqual(await scoreRun(saver, 3), 'Best: 3', 'a tie does not beat it');
+  assert.strictEqual(await scoreRun(saver, 4), 'Best: 4 | New best!');
+  for (const junk of ['abc', '-5', '']) {
+    await saver.evaluate(junk => localStorage.setItem(BEST_KEY, junk), junk);
+    await saver.reload();
+    assert.strictEqual(await bestLine(saver), 'Best: 0', `damaged save ${JSON.stringify(junk)}`);
+  }
+  const blocked = () => Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } });
+  const full = () => { Storage.prototype.setItem = () => { throw new Error('quota'); }; };
+  for (const [name, setup] of [['blocked', blocked], ['full', full]]) {
+    const game = await openGame(setup);
+    assert.strictEqual(await scoreRun(game, 2), 'Best: 2 | New best!', `${name} storage`);
+    const before = await game.evaluate(() => elapsed);
+    await game.waitForTimeout(200);
+    assert(await game.evaluate(t => elapsed > t, before), `the game keeps running, ${name} storage`);
+  }
+
   assert.deepStrictEqual(errors, []);
   await browser.close();
   console.log('all checks passed');

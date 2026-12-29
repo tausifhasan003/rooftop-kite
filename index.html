@@ -44,10 +44,20 @@ const TIPS = [
 let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt, atTop, offFor; // skyAt: 0 sunset, 1 night, 2 dawn
 let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
 
+// Best score, kept on this device. Storage can be missing or throw; the game plays on without it.
+const BEST_KEY = 'rooftop-kite-best';
+let best = 0, beaten = false; // beaten: this run has passed the old best
+try { best = Math.max(0, parseInt(localStorage.getItem(BEST_KEY), 10) || 0); } catch {}
+function keepBest() {
+  if (score <= best) return;
+  best = score; beaten = true;
+  try { localStorage.setItem(BEST_KEY, best); } catch {}
+}
+
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0;
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false;
 }
 
 function makeRival() {
@@ -394,6 +404,8 @@ function draw() {
   drawKite(kite, blink ? '#ffffff' : mine, angle, 0);
 
   text(score, 45, 36);
+  text(`Best: ${best}`, 68, 15);
+  if (beaten) text('New best!', 88, 15, '#ffd23f');
   if (state === 'play') {
     for (const tip of TIPS) if (tip.left > 0) text(tip.words, tip.y, 18, tip.color);
   }
@@ -403,7 +415,7 @@ function draw() {
   if (state === 'over') {
     if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }
     // After a cut, keep the words below the kites, or up top if the crossing is down there.
-    const y = !hit ? 280 : hit.y > 490 ? 110 : 545;
+    const y = !hit ? 280 : hit.y > 490 ? 130 : 545;
     text(hit ? 'String cut!' : 'Hit the rooftops!', y, 34);
     if (hit) text(kite.vy > 0 ? 'You were falling, rival was rising'
                               : "You weren't rising, rival was rising", y + 32, 17);
@@ -438,6 +450,7 @@ function frame(now) {
   acc += dt;
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
+  keepBest();
   if (state === 'play') {
     for (const tip of TIPS) {
       if (tip.left !== null) tip.left -= dt;
