@@ -95,7 +95,7 @@ function keepBest() {
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null;
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = [];
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0 });
 }
@@ -124,10 +124,10 @@ function intersect(a, b, c, d) {
 const anchorOf = r => ({ x: r.x + RIVAL_REEL, y: H });
 
 // Points along a string, on the very curve that gets drawn.
-function along(a, b, sag) {
+function along(a, b, sag, steps = 16) {
   const c = bend(a, b, sag);
-  return Array.from({ length: 17 }, (_, i) => {
-    const t = i / 16, u = 1 - t;
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const t = i / steps, u = 1 - t;
     return { x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y };
   });
 }
@@ -147,11 +147,60 @@ function crossing(r) {
   return null;
 }
 
+// A cut string parts where it was crossed. Looks only: neither piece is a rival's string any
+// more, so it can't cut or be cut.
+const DROP_SECONDS = 1, TRAIL_MAX = 130;
+let dropped = []; // the pieces still tied to their reels, falling
+function breakString(r, p) { // called at the cut, from the very curve that was drawn
+  const a = anchorOf(r), c = bend(a, r, sagOf(r.vy)), curve = along(a, r, sagOf(r.vy), 100);
+  const gap = q => Math.hypot(q.x - p.x, q.y - p.y);
+  const at = curve.reduce((best, q, i) => gap(q) < gap(curve[best]) ? i : best, 0);
+  dropped.push({ a, c: { x: a.x + (c.x - a.x) * at / 100, y: a.y + (c.y - a.y) * at / 100 }, end: curve[at],
+                 color: r.vy < 0 ? '#ff5a4f' : '#c9d0da', alpha: visibility(r), drift: wind() * byStorm(DRIFT), age: 0 });
+  // The other piece, from the kite down to the break, as offsets from the kite.
+  r.tied = Array.from({ length: 11 }, (_, i) => {
+    const q = curve[Math.round(100 - (100 - at) * i / 10)];
+    return { x: q.x - r.x, y: q.y - r.y };
+  });
+}
+function ageStrings(dt) {
+  for (const d of dropped) d.age += dt;
+  dropped = dropped.filter(d => d.age < DROP_SECONDS - DT / 2);
+}
+
+// The piece on the reel goes slack: its end drops, it sags and whips a little. With reduced
+// motion it stays where it was and only fades.
+function fallingPiece(d) {
+  const s = calm.matches ? 0 : d.age, { a, c, end } = d;
+  const e = { x: end.x + d.drift * s, y: end.y + 300 * s * s };
+  const sag = 90 * Math.min(1, 2 * s), whip = 24 * (1 - s) * Math.min(1, 6 * s);
+  const cx = c.x + (e.x - end.x) / 2, cy = c.y + (e.y - end.y) / 2 + sag;
+  const len = Math.hypot(e.x - a.x, e.y - a.y) || 1, nx = (a.y - e.y) / len, ny = (e.x - a.x) / len;
+  const pull = (from, wave) => ({ x: from.x + (cx - from.x) * 2 / 3 + nx * wave, y: from.y + (cy - from.y) * 2 / 3 + ny * wave });
+  const c1 = pull(a, whip * Math.sin(14 * s)), c2 = pull(e, whip * Math.sin(14 * s - 2));
+  return Array.from({ length: 21 }, (_, i) => {
+    const t = i / 20, u = 1 - t, w = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+    return { x: w[0] * a.x + w[1] * c1.x + w[2] * c2.x + w[3] * e.x, y: w[0] * a.y + w[1] * c1.y + w[2] * c2.y + w[3] * e.y };
+  });
+}
+
+// The piece on the kite eases from where it was to streaming behind it, up and back, rippling.
+function trail(r, p) { // p: where the cut kite is drawn
+  const s = (r.spin || 0) / 14, k = calm.matches ? 1 : Math.min(1, s / 0.45), ease = k * k * (3 - 2 * k);
+  const far = r.tied[10], long = Math.min(TRAIL_MAX, Math.max(40, Math.hypot(far.x, far.y)));
+  const speed = Math.hypot(r.vx, 180), bx = r.vx / speed, by = -180 / speed;
+  return r.tied.map((o, i) => {
+    const f = i / 10, wave = calm.matches ? 0 : 7 * f * Math.sin(11 * s - 5 * f);
+    return { x: p.x + o.x + (bx * long * f - by * wave - o.x) * ease, y: p.y + o.y + (by * long * f + bx * wave - o.y) * ease };
+  });
+}
+
 // Holding counts as rising, except against the ceiling once its time there is used up.
 const rising = () => kite.vy < 0 || (held && (kite.y > TOP || atTop < CEILING_GRACE));
 
 function step() {
   elapsed += DT;
+  ageStrings(DT);
   const goal = score >= HARDER_FROM ? 2 : score >= HARD_FROM ? 1 : 0;
   if (storm < goal) storm = Math.min(goal, storm + DT / PHASE_SECONDS);
   if (storm) { windTime += DT; streakRun += wind() * byStorm(LEAN) * 220 * DT; }
@@ -177,7 +226,7 @@ function step() {
     // While strings are crossed: if I am rising I cut, even if the rival is too. Otherwise
     // a rising rival ends my run.
     if (p) {
-      if (rising()) { r.cut = true; score++; if (score <= NOTED_CUTS) note = { ...p, left: NOTE_SECONDS }; }
+      if (rising()) { r.cut = true; breakString(r, p); score++; if (score <= NOTED_CUTS) note = { ...p, left: NOTE_SECONDS }; }
       else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
     }
   }
@@ -210,6 +259,7 @@ function falling(k) {
 
 // What still moves once the run is over. Cosmetic only.
 function afterDeath(dt) {
+  ageStrings(dt);
   for (const r of rivals) if (r.cut) { r.x -= r.vx * dt; tumble(r, dt); }
   if (kite.y > H + 40) return;
   if (hit) { kite.x -= 70 * dt; tumble(kite, dt); }
@@ -283,6 +333,15 @@ function string(a, b, sag, color, width, bow) {
   const c = bend(a, b, sag, bow);
   ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(c.x, c.y, b.x, b.y);
   outlined(color, width);
+}
+
+function trace(points, color, width) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y);
+  for (const q of points) ctx.lineTo(q.x, q.y);
+  outlined(color, width);
+  ctx.restore();
 }
 
 function drawKite(k, color, angle, phase) {
@@ -859,6 +918,8 @@ function outline(k, angle, anchor) {
   return parts;
 }
 
+const chain = points => points.slice(1).map((q, i) => [points[i], q, 4]); // a drawn piece, to keep clear of
+
 // Words for my kite's colour, in the first spot that covers no string, kite or other words.
 // They stay there until something needs the space, and are left out if nowhere is clear.
 function drawTag(up, lines, boxes) {
@@ -928,12 +989,17 @@ function draw() {
 
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1, calm.matches ? 0 : undefined);
+  for (const d of dropped) {
+    ctx.globalAlpha = d.alpha * Math.min(1, (DROP_SECONDS - d.age) / 0.65);
+    trace(fallingPiece(d), d.color, 2);
+  }
   for (const r of rivals) {
     // Red = rising (dangerous), grey = falling (safe), dim = cut.
     const color = r.cut ? '#8a8a9c' : r.vy < 0 ? '#ff5a4f' : '#c9d0da';
     ctx.globalAlpha = visibility(r);
     const p = r.cut ? falling(r) : r;
-    if (r.cut) loose(p);
+    if (r.cut && r.tied) trace(trail(r, p), '#c9d0da', 1.5);
+    else if (r.cut) loose(p);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
     drawKite(p, color, r.cut ? p.angle : tilt(r.vy), r.w * 4);
   }
@@ -968,7 +1034,9 @@ function draw() {
     for (const r of rivals) {
       const p = r.cut ? falling(r) : r;
       lines.push(...outline(p, r.cut ? p.angle : tilt(r.vy), r.cut ? null : anchorOf(r)));
+      if (r.cut && r.tied) lines.push(...chain(trail(r, p)));
     }
+    for (const d of dropped) lines.push(...chain(fallingPiece(d)));
     // Also clear of the score and the mute button.
     const boxes = [{ left: W / 2 - 50, right: W / 2 + 50, top: view.top, bottom: 94 },
                    { left: view.right - 56 * cssPx, right: view.right, top: view.top, bottom: view.top + 56 * cssPx }];

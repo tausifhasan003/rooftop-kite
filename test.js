@@ -206,6 +206,60 @@ const assert = require('assert');
   assert(still.offLogic === 0 && still.angles.every(a => a === 0) && Math.max(...still.apart) === 0, 'reduced motion: straight down, no turning');
   await falls.close();
 
+  // A cut string goes slack, falls and fades within a second; the other piece trails the kite.
+  const strings = await browser.newPage();
+  strings.on('pageerror', e => errors.push(e.message));
+  await strings.goto('file://' + __dirname + '/index.html');
+  const slice = () => strings.evaluate(() => {
+    frame = () => {};
+    const paint = trace;
+    let calls;
+    trace = (line, color, width) => { calls.push({ line, color, width, alpha: ctx.globalAlpha }); paint(line, color, width); };
+    reset(); state = 'play'; spawnIn = 1e9; held = true; kite.y = 260; kite.vy = -100;
+    rivals.push({ x: 100, base: 250, y: 250, vy: 0, vx: 60, amp: 40, w: 2, t: Math.PI / 2, cut: false });
+    step();
+    const r = rivals[0];
+    // The whole string as it was drawn, and how far a point is from it.
+    const whole = along(anchorOf(r), r, sagOf(r.vy), 1000), off = q => Math.min(...whole.map(w => Math.hypot(w.x - q.x, w.y - q.y)));
+    const shot = () => { calls = []; draw(); return { piece: dropped.length ? calls[0] : null, tail: calls[calls.length - 1], n: calls.length }; };
+    const first = shot();
+    const out = { score, reel: Math.hypot(first.piece.line[0].x - anchorOf(r).x, first.piece.line[0].y - H), fits: Math.max(...first.piece.line.map(off), ...first.tail.line.map(off)),
+                  met: Math.hypot(first.piece.line[20].x - first.tail.line[10].x, first.piece.line[20].y - first.tail.line[10].y), steps: [] };
+    // Fall for a second and a bit, with my kite not rising, so a live string would end the run.
+    held = false;
+    let crossedMine = 0;
+    for (let i = 1; i <= 132; i++) {
+      kite.y = 260; kite.vy = 100; step();
+      for (const d of dropped) { const p = fallingPiece(d); if (p.slice(1).some((q, j) => intersect(ANCHOR, kite, p[j], q))) crossedMine++; }
+      if (i % 12) continue;
+      const s = shot(), k = falling(r), tail = s.tail.line, end = tail[10];
+      // How far a piece bows off the straight line between its ends, to one side or the other.
+      const bow = line => { const a = line[0], b = line[line.length - 1], len = Math.hypot(b.x - a.x, b.y - a.y);
+        return line.reduce((most, q) => { const d = ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)) / len; return Math.abs(d) > Math.abs(most) ? d : most; }, 0); };
+      out.steps.push({ pieces: s.n, alpha: s.piece && +s.piece.alpha.toFixed(3), endY: s.piece && s.piece.line[20].y, shape: s.piece && JSON.stringify(s.piece.line),
+        bow: s.piece && +bow(s.piece.line).toFixed(1), behind: [end.x - k.x, end.y - k.y], tied: Math.hypot(tail[0].x - k.x, tail[0].y - k.y),
+        long: Math.hypot(end.x - tail[0].x, end.y - tail[0].y), ripple: Math.abs(bow(tail)) });
+    }
+    out.after = [state, score, dropped.length]; out.crossedMine = crossedMine;
+    reset(); out.cleared = dropped.length;
+    trace = paint;
+    return out;
+  });
+  const slack = await slice(), seen = JSON.stringify(slack, (k, v) => k === 'shape' ? undefined : v);
+  assert(slack.score === 1 && slack.reel < 1e-6 && slack.fits < 1 && slack.met < 0.01, `starts exactly where the string was, in two pieces: ${seen}`);
+  const fallingSteps = slack.steps.filter(s => s.shape);
+  assert(fallingSteps.length === 9 && slack.steps.slice(9).every(s => !s.shape && s.pieces === 1), `gone in about a second: ${seen}`);
+  assert(fallingSteps.every((s, i) => !i || s.endY > fallingSteps[i - 1].endY && s.alpha <= fallingSteps[i - 1].alpha) && fallingSteps[8].alpha < 0.2, 'falls and fades');
+  assert(new Set(fallingSteps.map(s => Math.sign(s.bow))).size > 1 || Math.max(...fallingSteps.map(s => Math.abs(s.bow))) > 25, `sags and whips: ${fallingSteps.map(s => s.bow)}`);
+  assert(slack.steps.slice(4).every(s => s.behind[0] > 0 && s.behind[1] < 0 && s.tied < 1e-6 && s.long <= 131) && slack.steps.some(s => s.ripple > 1), `the kite's piece trails behind it: ${seen}`);
+  assert(slack.crossedMine > 0 && JSON.stringify(slack.after) === '["play",1,0]' && slack.cleared === 0, `a falling string cuts nothing: ${seen}`);
+  await strings.emulateMedia({ reducedMotion: 'reduce' });
+  const hush = await slice();
+  const kept = hush.steps.filter(s => s.shape);
+  assert(new Set(kept.map(s => s.shape)).size === 1 && kept[8].alpha < kept[0].alpha, 'reduced motion: it stays put and fades');
+  assert(hush.steps.every(s => s.ripple < 0.01 && Math.abs(s.behind[0] - hush.steps[0].behind[0]) < 0.01 && Math.abs(s.behind[1] - hush.steps[0].behind[1]) < 0.01), 'and the trailing piece holds its shape');
+  await strings.close();
+
   // While someone's best is under 10, words beside the kite say what its colour means.
   const words = await browser.newPage({ viewport: { width: 390, height: 844 } });
   words.on('pageerror', e => errors.push(e.message));
@@ -222,8 +276,12 @@ const assert = require('assert');
 
     // Over many games, against what is really drawn: never on a string or a kite.
     let seed = 99; Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-    const paintString = string, paintKite = drawKite, fill = ctx.fillText;
+    const paintString = string, paintKite = drawKite, paintPiece = trace, fill = ctx.fillText;
     let points, box;
+    trace = (line, color, width) => {
+      for (let i = 1; i < line.length; i++) for (let j = 0; j <= 20; j++) points.push({ x: line[i - 1].x + (line[i].x - line[i - 1].x) * j / 20, y: line[i - 1].y + (line[i].y - line[i - 1].y) * j / 20 });
+      paintPiece(line, color, width);
+    };
     string = (a, b, sag, color, width) => {
       const c = bend(a, b, sag);
       for (let i = 0; i <= 300; i++) { const t = i / 300, u = 1 - t; points.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y }); }
@@ -256,7 +314,7 @@ const assert = require('assert');
     return { which, looked, shown, covered };
   });
   assert.deepStrictEqual(tags.which, ['\u25b2 CUT', '\u25bc DANGER', '\u25b2 CUT', '', '', '', '']);
-  assert(tags.covered === 0 && tags.shown > 0.98 * tags.looked, `words clear of strings and kites: ${JSON.stringify(tags)}`);
+  assert(tags.covered === 0 && tags.shown > 0.97 * tags.looked, `words clear of strings and kites: ${JSON.stringify(tags)}`);
   console.log(`colour words shown ${tags.shown}/${tags.looked}`);
   // From a best of 10, the start hint and the cut message go too.
   const help = await words.evaluate(() => {
