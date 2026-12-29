@@ -607,27 +607,34 @@ const assert = require('assert');
     await screen.close();
   }
   assert(results.every(r => r === results[0]), 'the same game on every screen');
-  // Wide-screen scenery: there, faint, and never a single changed pixel inside the playing area.
+  // Wide-screen scenery: there, and never a single changed pixel inside the playing area.
   for (const [width, height] of [[390, 844], [820, 1180], [1180, 820], [1920, 1080]]) {
     const wide = await browser.newPage({ viewport: { width, height } });
     wide.on('pageerror', e => errors.push(e.message));
     await wide.goto('file://' + __dirname + '/index.html');
     const changed = await wide.evaluate(() => {
       frame = () => {}; reset();
-      const realAside = drawAside, realRoof = drawOnRoof, out = { play: 0, beside: 0, strongest: 0 };
+      const real = [drawAside, drawSides], out = { play: 0, beside: 0 };
       for (const [at, time] of [[0, 0], [1, 40], [2, 95]]) {
         skyAt = at; clock = time;
         draw(); const a = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        drawAside = drawOnRoof = () => {};
+        drawAside = drawSides = () => {};
         draw(); const b = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        drawAside = realAside; drawOnRoof = realRoof;
+        [drawAside, drawSides] = real;
         for (let i = 0; i < a.length; i += 4) {
           const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
           if (!d) continue;
           const x = (i / 4 % canvas.width - offX) / scale;
-          out[x >= 0 && x < W ? 'play' : 'beside']++; out.strongest = Math.max(out.strongest, d);
+          out[x >= 0 && x < W ? 'play' : 'beside']++;
         }
       }
+      // The sway, the birds and the far kites move; far kites keep away from where rivals show.
+      // Over the lowest side building the street's roofline never blinks out as it scrolls.
+      out.gaps = 0;
+      if (sides) for (clock = 0; clock < 60; clock += 0.7) { draw(); if (ctx.getImageData(offX - 72 * scale, offY + (ROOF + 2.5) * scale, 1, 1).data[0] < 150) out.gaps++; }
+      out.moves = sides ? sides.lines.length : 0;
+      out.kitesApart = FAR_KITES.every(([x, , , size]) => size <= 6 && (x + 16 < -180 || x - 16 > W + 14));
+      out.heights = new Set(SIDES.map(b => b[1])).size;
       return out;
     });
     assert.strictEqual(changed.play, 0, `${width}x${height}: scenery stays out of the playing area`);
@@ -635,7 +642,7 @@ const assert = require('assert');
     await wide.reload(); await wide.emulateMedia({ reducedMotion: 'reduce' }); await wide.waitForTimeout(400);
     const before = await wide.evaluate(() => canvas.toDataURL()); await wide.waitForTimeout(250);
     assert(await wide.evaluate(old => canvas.toDataURL() === old, before), `${width}x${height}: birds and all hold still`);
-    if (width > height) assert(changed.beside > 2000 && changed.strongest < 170, `${width}x${height}: ${JSON.stringify(changed)}`);
+    if (width > height) assert(changed.beside > 50000 && changed.moves >= 1 && changed.gaps === 0 && changed.kitesApart && changed.heights >= 5, `${width}x${height}: ${JSON.stringify(changed)}`);
     await wide.close();
   }
 
