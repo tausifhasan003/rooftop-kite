@@ -83,6 +83,11 @@ const assert = require('assert');
   await page.keyboard.press('Space');
   assert.deepStrictEqual(await page.evaluate(() => [state, kite.x, kite.y < ROOF]), ['play', 200, true], 'restart mid-flutter');
 
+  // A cut kite spins away after the run ends.
+  await page.evaluate(() => { reset(); state = 'over'; hit = { x: 100, y: 400 }; });
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(() => kite.spin > 1 && kite.y > 320), 'cut kite spins away');
+
   await page.evaluate(() => { reset(); state = 'over'; score = 3; hit = { x: 0, y: 0 }; });
   await page.keyboard.down('Space');
   assert.deepStrictEqual(await page.evaluate(() => [state, score, held]), ['play', 0, true], 'restart on one press');
