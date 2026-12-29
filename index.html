@@ -798,7 +798,8 @@ function draw() {
     for (const tip of TIPS) if (tip.left > 0) text(tip.words, tip.y, 18, tip.color);
   }
   if (state === 'ready') {
-    text('Hold to be rising when strings cross', 540, 18);
+    text('Click, tap or hold Space', 518, 18);
+    text('to be rising when strings cross', 542, 18);
   }
   if (state === 'over') {
     if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }

@@ -117,7 +117,7 @@ const assert = require('assert');
   const at = () => page.evaluate(() => [state, kite.x, kite.y, clock]);
 
   await page.evaluate(() => reset());
-  assert((await shown()).includes('Hold to be rising when strings cross'), 'hint before the first run');
+  for (const line of ['Click, tap or hold Space', 'to be rising when strings cross']) assert((await shown()).includes(line), 'hint before the first run');
 
   await die(true, 70, 0, 1); // held too long at the top
   assert((await shown()).includes("You weren't rising, rival was rising"), 'reason at the top');
