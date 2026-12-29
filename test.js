@@ -211,6 +211,39 @@ const assert = require('assert');
     return stuck;
   }), [], 'whole games through the ramp and cap have a way through');
 
+  // Sky: sunset, night from 10, dawn from 25, fading; restart goes back to sunset.
+  const sky = () => page.evaluate(() => skyAt);
+  const scoreAndWait = async (n, ms) => { await page.evaluate(n => { score = n; }, n); await page.waitForTimeout(ms); return sky(); };
+  await page.evaluate(() => reset());
+  assert.strictEqual(await scoreAndWait(9, 300), 0, 'sunset below 10');
+  const mid = await scoreAndWait(10, 1200);
+  assert(mid > 0.2 && mid < 0.8, `fading to night, not jumping: ${mid}`);
+  assert.strictEqual(await scoreAndWait(10, 2400), 1, 'night');
+  assert.strictEqual(await scoreAndWait(24, 300), 1, 'night below 25');
+  assert.strictEqual(await scoreAndWait(25, 3600), 2, 'dawn');
+  await page.evaluate(() => { state = 'over'; });
+  await page.keyboard.press('Space');
+  assert.strictEqual(await sky(), 0, 'restart is sunset');
+  assert.deepStrictEqual(await page.evaluate(() => [0, 1, 2].map(n => skyColors(n).join())),
+    await page.evaluate(() => SKIES.map(c => c.join())), 'each sky is reached exactly');
+
+  // Readability: every colour stands out from the dark edge drawn around it, whatever the sky.
+  const luminance = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ink = await page.evaluate(() => INK);
+  for (const colour of ['#ffd23f', '#4fc3f7', '#ff5a4f', '#c9d0da', '#8a8a9c', '#d8d8e0', '#ffffff']) {
+    assert((luminance(colour) + 0.05) / (luminance(ink) + 0.05) >= 4.5, `${colour} against its edge`);
+  }
+  assert.deepStrictEqual(await page.evaluate(() => {
+    reset();
+    const strokes = [], stroke = ctx.stroke;
+    ctx.stroke = function () { strokes.push(this.strokeStyle); stroke.call(this); };
+    string(ANCHOR, kite, 5, '#4fc3f7', 3);
+    ctx.stroke = stroke;
+    return strokes;
+  }), [ink, '#4fc3f7'], 'strings have the edge');
+
   // Long-press on a phone: nothing selectable, browser defaults cancelled, holding still works.
   const context = await browser.newContext({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: { width: 390, height: 844 } });
   const phone = await context.newPage();

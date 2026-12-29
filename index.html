@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rooftop Kite</title>
-<meta name="claude:search" content="Rooftop Kite is a one-button kite fighting game. Hold to make the kite rise, release to let it fall, and cut rival kite strings. It is set at dusk over the rooftops of Dhaka, with drifting clouds, water tanks and swaying kite tails.">
+<meta name="claude:search" content="Rooftop Kite is a one-button kite fighting game. Hold to make the kite rise, release to let it fall, and cut rival kite strings. It is set over the rooftops of Dhaka, where the sky turns from sunset to night to dawn as you score, with drifting clouds, water tanks and swaying kite tails.">
 <style>
   * { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
       -webkit-tap-highlight-color: transparent; }
@@ -25,13 +25,13 @@ const ANCHOR = { x: 20, y: H }, KITE_X = 200, RIVAL_REEL = 160;
 const RAMP_START = 20, RAMP_EVERY = 15, RAMP_END = 120, SPEED_STEP = 0.05, GAP_STEP = 0.05;
 const level = t => t < RAMP_START ? 0 : Math.floor((Math.min(t, RAMP_END) - RAMP_START) / RAMP_EVERY) + 1;
 
-let state, kite, rivals, score, spawnIn, hit, elapsed;
+let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt; // 0 sunset, 1 night, 2 dawn
 let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
 
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.5; hit = null; frozen = 0; elapsed = 0;
+  rivals = []; score = 0; spawnIn = 0.5; hit = null; frozen = 0; elapsed = 0; skyAt = 0;
 }
 
 function makeRival() {
@@ -119,6 +119,26 @@ function line(x1, y1, x2, y2, color) {
 }
 
 const clamp1 = v => Math.max(-1, Math.min(1, v));
+const INK = '#141420'; // dark edge that keeps things readable on a light sky
+
+// Sky colours, top to horizon.
+const SKIES = [['#17294a', '#3f5a86', '#d3906a'],  // sunset
+               ['#050818', '#101838', '#2c2c58'],  // night, from 10 cuts
+               ['#3b4a7a', '#9a6f9c', '#f2b49a']]; // dawn, from 25
+const FADE_SECONDS = 3;
+const skyFor = n => n >= 25 ? 2 : n >= 10 ? 1 : 0;
+const mix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(
+  parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t
+).toString(16).padStart(2, '0')).join('');
+function skyColors(at) {
+  const i = Math.min(Math.floor(at), SKIES.length - 2);
+  return SKIES[i].map((c, k) => mix(c, SKIES[i + 1][k], at - i));
+}
+
+function outlined(color, width) {
+  ctx.strokeStyle = INK; ctx.lineWidth = width + 2; ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
+}
 
 // Strings sag a little: taut when rising, slack when falling. Never more than 7px off
 // the straight line that decides cuts.
@@ -129,8 +149,8 @@ function string(a, b, sag, color, width) {
   const down = dx < 0 ? -1 : 1;
   const cx = (a.x + b.x) / 2 - down * dy / len * sag * 2;
   const cy = (a.y + b.y) / 2 + down * dx / len * sag * 2;
-  ctx.strokeStyle = color; ctx.lineWidth = width;
-  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(cx, cy, b.x, b.y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+  outlined(color, width);
 }
 
 function drawKite(k, color, angle, phase) {
@@ -138,19 +158,17 @@ function drawKite(k, color, angle, phase) {
   ctx.translate(k.x, k.y); ctx.rotate(angle);
 
   // Swaying tail with two bows.
-  ctx.strokeStyle = ctx.fillStyle = color; ctx.lineWidth = 1.5;
+  const tail = [1, 2, 3, 4, 5, 6, 7, 8].map(i => [Math.sin(clock * 8 + phase - i * 0.8) * i * 0.9, 18 + i * 5.5]);
   ctx.beginPath(); ctx.moveTo(0, 18);
-  for (let i = 1; i <= 8; i++) {
-    const x = Math.sin(clock * 8 + phase - i * 0.8) * i * 0.9, y = 18 + i * 5.5;
-    ctx.lineTo(x, y);
-    if (i === 4 || i === 8) ctx.fillRect(x - 4, y - 1.5, 8, 3);
-  }
-  ctx.stroke();
+  for (const [x, y] of tail) ctx.lineTo(x, y);
+  outlined(color, 1.5);
+  ctx.fillStyle = color; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+  for (const [x, y] of [tail[3], tail[7]]) { ctx.strokeRect(x - 4, y - 1.5, 8, 3); ctx.fillRect(x - 4, y - 1.5, 8, 3); }
 
   ctx.beginPath();
   ctx.moveTo(0, -18); ctx.lineTo(14, 0); ctx.lineTo(0, 18); ctx.lineTo(-14, 0);
   ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#141420'; ctx.stroke();
+  ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
   // Spine and bow of the frame.
   ctx.beginPath(); ctx.moveTo(0, -18); ctx.lineTo(0, 18);
   ctx.moveTo(-14, 0); ctx.quadraticCurveTo(0, -14, 14, 0); ctx.stroke();
@@ -208,7 +226,7 @@ function drawBuilding(layer, x, [w, top, item, color]) {
     for (let col = 0, px = x + 10; px + 14 < x + w; col++, px += 24) {
       ctx.fillStyle = (row * 2 + col + w) % 5 ? '#241f33' : '#e8b45f';
       ctx.fillRect(px, y, 13, 17);
-      line(px - 2, y + 20, px + 15, y + 20, '#c9bda8');
+      ctx.fillStyle = '#c9bda8'; ctx.fillRect(px - 2, y + 19.25, 17, 1.5); // sill
     }
   }
   ctx.fillStyle = '#e9cf8e'; ctx.fillRect(x, top, w + 0.5, 5);
@@ -230,9 +248,9 @@ function drawRooftops() {
 function text(s, y, size) {
   ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
   ctx.font = `bold ${size}px system-ui, sans-serif`;
-  ctx.shadowColor = '#000'; ctx.shadowBlur = 6;
+  ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineJoin = 'round';
+  ctx.strokeText(s, W / 2, y);
   ctx.fillText(s, W / 2, y);
-  ctx.shadowBlur = 0;
 }
 
 function draw() {
@@ -242,7 +260,7 @@ function draw() {
   ctx.save();
   ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
   const sky = ctx.createLinearGradient(0, 0, 0, ROOF);
-  sky.addColorStop(0, '#17294a'); sky.addColorStop(0.6, '#3f5a86'); sky.addColorStop(1, '#d3906a');
+  skyColors(skyAt).forEach((color, i) => sky.addColorStop([0, 0.6, 1][i], color));
   ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
   drawClouds();
   drawRooftops();
@@ -269,8 +287,7 @@ function draw() {
     text('Hold to be rising when strings cross', 575, 18);
   }
   if (state === 'over') {
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
-    if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); ctx.stroke(); }
+    if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }
     // After a cut, keep the words below the kites, or up top if the crossing is down there.
     const y = !hit ? 280 : hit.y > 490 ? 110 : 545;
     text(hit ? 'String cut!' : 'Hit the rooftops!', y, 34);
@@ -310,6 +327,7 @@ function frame(now) {
   if (frozen) frozen = Math.max(0, frozen - dt);
   else {
     clock += dt;
+    skyAt += Math.max(-dt / FADE_SECONDS, Math.min(dt / FADE_SECONDS, skyFor(score) - skyAt));
     if (state === 'over') afterDeath(dt);
   }
   draw();
