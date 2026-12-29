@@ -441,7 +441,13 @@ const assert = require('assert');
   assert(acts.tall / 47 > 1.4 && acts.tall / 47 < 1.6, `about 1.5x the old 47: ${acts.tall.toFixed(1)}`);
   const mean = (list, key) => list.reduce((sum, f) => sum + f[key], 0) / list.length;
   const settled = { pull: acts.pull.slice(40), release: acts.release.slice(40) };
-  assert(mean(settled.release, 'elbow') > mean(settled.pull, 'elbow') + 20, 'elbows bend to pull, open to reach');
+  assert(mean(settled.release, 'elbow') > 170 && mean(settled.pull, 'elbow') < 130, 'elbows bend to pull, stretch straight to reach');
+  // Bold enough to read when the flyer is 49 pixels tall.
+  const lean = f => Math.atan2(f.p.shoulder.x - f.p.hip.x, f.p.hip.y - f.p.shoulder.y) * 180 / Math.PI;
+  const leans = [acts.idle, settled.pull, settled.release].map(list => list.reduce((sum, f) => sum + lean(f), 0) / list.length);
+  assert(leans[1] < leans[0] - 25 && leans[2] > leans[0] + 20, `leans far back to pull, forward to reach: ${leans.map(v => v.toFixed(0))}`);
+  const reachOf = list => list.reduce((sum, f) => sum + f.p.near.hand.x - f.p.shoulder.x, 0) / list.length;
+  assert(reachOf(settled.release) > reachOf(settled.pull) + 10, 'arms drawn in to pull, stretched out to reach');
   assert(mean(acts.idle, 'knee') < 175 && mean(settled.pull, 'knee') < mean(acts.idle, 'knee') - 5, 'knees bend, more when pulling');
   for (const hand of ['near', 'far']) {
     const back = settled.pull.map(f => acts.grip.x - f.p[hand].hand.x);
@@ -458,7 +464,7 @@ const assert = require('assert');
   const steps = [...acts.idle, ...acts.pull, ...acts.release].map(f => f.p);
   for (const point of [p => p.near.hand, p => p.skull, p => p.hip, p => p.near.elbow]) {
     const jumpiest = Math.max(...steps.slice(1).map((p, i) => Math.hypot(point(p).x - point(steps[i]).x, point(p).y - point(steps[i]).y)));
-    assert(jumpiest <= 3, `smooth: moved ${jumpiest.toFixed(1)}px in one frame`);
+    assert(jumpiest <= 5, `smooth: moved ${jumpiest.toFixed(1)}px in one frame`);
   }
 
   // Reactions: a hop on a cut, a slump when cut, neither in the way of the next run.
