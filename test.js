@@ -613,6 +613,9 @@ const assert = require('assert');
           const left = (x - m.width / 2) * t.a + t.e, right = (x + m.width / 2) * t.a + t.e;
           const top = (y - m.actualBoundingBoxAscent) * t.d + t.f, bottom = (y + m.actualBoundingBoxDescent) * t.d + t.f;
           if (left < 0 || right > canvas.width || top < 0 || bottom > canvas.height) problems.push(`${name}: "${s}" runs off screen`);
+          const mute = document.getElementById('mute').getBoundingClientRect();
+          if (mute.width < 44 || mute.right > innerWidth || mute.top < 0) problems.push(`${name}: mute button too small or off screen`);
+          if (right > mute.left * dpr && top < mute.bottom * dpr) problems.push(`${name}: "${s}" is under the mute button`);
           if (m.width > W) problems.push(`${name}: "${s}" is wider than the playing area`);
           for (const b of boxes) if (top < b.bottom && bottom > b.top) problems.push(`${name}: "${s}" overlaps "${b.s}"`);
           const { skull } = flyerPose(), reach = 14 * scale;
@@ -869,6 +872,97 @@ const assert = require('assert');
     await game.waitForTimeout(200);
     assert(await game.evaluate(t => elapsed > t, before), `the game keeps running, ${name} storage`);
   }
+
+  // Sound: made in code, starts with the first press, stops when hidden, and can be muted.
+  const strict = await chromium.launch({ args: ['--autoplay-policy=user-gesture-required'] });
+  const running = p => p.waitForFunction(() => audio?.state === 'running', null, { timeout: 3000 });
+  // How loud what reaches the speaker is, over a moment of real playback.
+  const level = p => p.evaluate(async () => {
+    const meter = audio.createAnalyser(); meter.fftSize = 2048; speaker.connect(meter);
+    const data = new Float32Array(meter.fftSize); let most = 0;
+    for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, 60)); meter.getFloatTimeDomainData(data); for (const v of data) most = Math.max(most, Math.abs(v)); }
+    speaker.disconnect(meter);
+    return most;
+  });
+  const desk = await strict.newContext({ viewport: { width: 390, height: 844 } });
+  const ear = await desk.newPage();
+  ear.on('pageerror', e => errors.push(e.message));
+  await ear.goto('file://' + __dirname + '/index.html');
+  const game = () => ear.evaluate(() => [state, held, muted]);
+  assert.strictEqual(await ear.evaluate(() => audio), null, 'silent until the player presses');
+  await ear.mouse.click(362, 30); // the button, as the very first press
+  assert.deepStrictEqual(await game(), ['ready', false, true], 'mute is not a game tap');
+  await running(ear);
+  assert(await level(ear) < 0.001, 'muted: nothing comes out');
+  await ear.reload();
+  assert.deepStrictEqual(await ear.evaluate(() => [muted, muteButton.getAttribute('aria-pressed')]), [true, 'true'], 'mute is remembered');
+  await ear.click('#mute');
+  assert.deepStrictEqual(await game(), ['ready', false, false], 'unmuted, still not a game tap');
+  await running(ear);
+  const music = await level(ear);
+  assert(music > 0.02 && music < 0.25, `the loop plays, softly: ${music}`);
+  await ear.keyboard.down('Space'); // after clicking the button
+  assert.deepStrictEqual(await game(), ['play', true, false], 'Space still flies');
+  await ear.keyboard.up('Space');
+  await ear.evaluate(() => { reset(); held = false; });
+  await ear.focus('#mute');
+  await ear.keyboard.press('Space');
+  assert.deepStrictEqual(await game(), ['ready', false, true], 'Space on the focused button only mutes');
+  assert.strictEqual(await ear.evaluate(() => { held = true; muteButton.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); return held; }), true, 'a finger leaving the button does not drop a held kite');
+  await ear.click('#mute');
+  const hide = hidden => ear.evaluate(hidden => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await hide(true);
+  await ear.waitForFunction(() => audio.state === 'suspended', null, { timeout: 3000 });
+  await hide(false);
+  await running(ear);
+
+  // Which sound, when.
+  const heardNow = await ear.evaluate(() => {
+    frame = () => {};
+    return new Promise(done => setTimeout(() => {
+      const log = [], real = play; play = name => { log.push(name); real(name); };
+      const after = (setup, frames = 1) => { setup(); log.length = 0; for (let i = 0; i < frames; i++) listen(1 / 60); return log.join(); };
+      reset(); held = false; best = 0; beaten = false; listen(0);
+      done({
+        ready: after(() => {}, 30),
+        hold: after(() => press(), 60),
+        letGo: after(() => release(), 60),
+        firstCut: after(() => { score = 1; keepBest(); }),
+        nextCut: after(() => { score = 2; keepBest(); }),
+        cutMe: after(() => { state = 'over'; hit = { x: 100, y: 400 }; }, 30),
+        restart: after(() => { press(); release(); }),
+        roof: after(() => { state = 'over'; hit = null; }),
+      });
+    }, 100));
+  });
+  assert.deepStrictEqual(heardNow, { ready: '', hold: 'tug,tug,tug', letGo: '', firstCut: 'cut,best', nextCut: 'cut', cutMe: 'lost', restart: '', roof: '' });
+  // Loudness, as the loudest twentieth of a second of each.
+  const loud = await ear.evaluate(() => Object.fromEntries(Object.entries(SCORES).map(([name, score]) => {
+    const wave = tune(...score), span = RATE / 20; let rms = 0, peak = 0;
+    for (let a = 0; a + span <= wave.length; a += span / 4) { let sum = 0; for (let i = 0; i < span; i++) sum += wave[Math.floor(a) + i] ** 2; rms = Math.max(rms, Math.sqrt(sum / span)); }
+    for (const v of wave) peak = Math.max(peak, Math.abs(v));
+    return [name, { rms, peak, seconds: score[0], seam: Math.abs(wave[0] - wave[wave.length - 1]) }];
+  })));
+  for (const name of ['tug', 'cut', 'lost', 'best']) assert(loud.music.rms < 0.75 * loud[name].rms && loud.music.peak < 0.75 * loud[name].peak, `music quieter than ${name}: ${loud.music.rms.toFixed(3)} against ${loud[name].rms.toFixed(3)}`);
+  assert(loud.music.peak + loud.cut.peak + loud.best.peak < 1, 'no clipping when they stack');
+  assert(loud.music.seconds <= 12 && loud.music.seam < 0.02, 'a short loop without a click at the join');
+  await desk.close();
+
+  // On a phone, the first tap starts it: nothing until the finger lifts, as iOS requires.
+  const hand = await strict.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  const mobile = await hand.newPage();
+  mobile.on('pageerror', e => errors.push(e.message));
+  await mobile.goto('file://' + __dirname + '/index.html');
+  const finger = await hand.newCDPSession(mobile);
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 190, y: 400 }] });
+  assert.deepStrictEqual(await mobile.evaluate(() => [held, audio]), [true, null], 'finger down: flying, no sound yet');
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await running(mobile);
+  await mobile.evaluate(() => { reset(); held = false; });
+  await mobile.tap('#mute');
+  await mobile.waitForFunction(() => muted, null, { timeout: 3000 });
+  assert.deepStrictEqual(await mobile.evaluate(() => [state, held]), ['ready', false], 'tapping mute is not a game tap');
+  await strict.close();
 
   // Embedded in another site's frame: after a click, Space plays and the page around stays put.
   const serve = handler => new Promise(done => { const s = require('http').createServer(handler).listen(0, () => done(s)); });

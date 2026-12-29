@@ -10,10 +10,15 @@
       -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; touch-action: none; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #mute { position: fixed; top: 8px; right: 8px; width: 44px; height: 44px; padding: 10px; border: 0;
+          border-radius: 50%; background: rgba(13, 17, 23, 0.45); color: #fff; cursor: pointer; touch-action: none; }
+  #mute[aria-pressed="false"] .off, #mute[aria-pressed="true"] .on { display: none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<button id="mute" type="button" aria-label="Mute sound"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor"/><path class="on" d="M15.5 8.5q2.5 3.5 0 7M18.5 6q4.5 6 0 12"/><path class="off" d="M16 9l6 6M22 9l-6 6"/></svg></button>
 <script>
 // Fixed portrait playing area, so phone and desktop play the same. Scenery fills the rest of the screen.
 const W = 360, H = 640, DT = 1 / 120;
@@ -815,6 +820,85 @@ function draw() {
   ctx.restore();
 }
 
+// Sound, all made here: no files. Like the flyer, it only watches the game.
+const MUTE_KEY = 'rooftop-kite-muted', RATE = 22050;
+// Notes are [start s, Hz, length s, loudness, Hz to slide to]. A loop's tails wrap to its start.
+const beats = (loud, length, ...list) => list.map(([beat, hz]) => [beat * 0.6, hz, length, loud]);
+const SCORES = {
+  // Sixteen slow beats on a five-note scale, over a low note every four.
+  music: [9.6, [...beats(0.05, 0.9, [0, 329.6], [1, 392], [2, 440], [3.5, 392], [4, 523.3], [6, 440], [6.5, 392], [7, 329.6],
+    [8, 293.7], [9, 329.6], [10, 392], [11.5, 329.6], [12, 293.7], [13, 261.6], [14, 293.7], [15, 392]),
+    ...beats(0.035, 2.4, [0, 130.8], [4, 110], [8, 98], [12, 130.8])]],
+  tug: [0.13, [[0, 240, 0.13, 0.22, 340]]],
+  cut: [0.33, [[0, 880, 0.12, 0.35, 1320], [0.08, 1320, 0.25, 0.3]]],
+  lost: [0.6, [[0, 440, 0.55, 0.45, 110], [0.05, 330, 0.55, 0.25, 82]]],
+  best: [0.95, [[0.15, 523.3, 0.2, 0.3], [0.25, 659.3, 0.2, 0.3], [0.35, 784, 0.2, 0.3], [0.45, 1046.5, 0.5, 0.35]]], // after the cut
+};
+
+function tune(seconds, notes) {
+  const out = new Float32Array(Math.round(seconds * RATE));
+  for (const [at, hz, length, loud, to = hz] of notes) {
+    for (let i = 0, phase = 0, n = Math.round(length * RATE); i < n; i++) {
+      phase += 2 * Math.PI * (hz + (to - hz) * i / n) / RATE;
+      const fade = Math.min(1, i / (0.008 * RATE)) * (1 - i / n) ** 2;
+      out[(Math.round(at * RATE) + i) % out.length] += loud * fade * (Math.sin(phase) + 0.3 * Math.sin(2 * phase));
+    }
+  }
+  return out;
+}
+// Worked out while loading, so the first press doesn't stall.
+const WAVES = Object.entries(SCORES).map(([name, score]) => [name, tune(...score)]);
+
+let audio = null, speaker = null, muted = false;
+const buffers = {};
+try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch {}
+
+function play(name, loop = false) {
+  if (!loop && audio?.state !== 'running') return; // or effects would pile up, then all sound at once
+  const source = audio.createBufferSource();
+  source.buffer = buffers[name]; source.loop = loop;
+  source.connect(speaker); source.start();
+}
+
+// Browsers only let sound start from a press, and a touch only counts when the finger lifts.
+function wake(e) {
+  if (e.type === 'pointerdown' && e.pointerType !== 'mouse') return;
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return;
+  if (!audio) {
+    audio = new Context();
+    speaker = audio.createGain(); speaker.gain.value = muted ? 0 : 1; speaker.connect(audio.destination);
+    for (const [name, wave] of WAVES) {
+      buffers[name] = audio.createBuffer(1, wave.length, RATE);
+      buffers[name].getChannelData(0).set(wave);
+    }
+    play('music', true);
+  }
+  if (!document.hidden && audio.state !== 'running') audio.resume().catch(() => {});
+}
+
+const heard = { score: 0, state: 'ready', beaten: false };
+let tugIn = 0;
+function listen(dt) {
+  if (score > heard.score) play('cut');
+  if (state === 'over' && heard.state !== 'over' && hit) play('lost');
+  if (beaten && !heard.beaten) play('best');
+  Object.assign(heard, { score, state, beaten });
+  if (state !== 'play' || !held) tugIn = 0;
+  else if ((tugIn -= dt) <= 0) { play('tug'); tugIn += TUG_SECONDS; }
+}
+
+const muteButton = document.getElementById('mute');
+muteButton.setAttribute('aria-pressed', muted);
+muteButton.addEventListener('click', () => {
+  muted = !muted;
+  muteButton.setAttribute('aria-pressed', muted);
+  if (speaker) speaker.gain.value = muted ? 0 : 1;
+  try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch {}
+  muteButton.blur(); // or Space would press this again instead of flying
+});
+muteButton.addEventListener('pointerup', e => e.stopPropagation()); // or it would let go of a held kite
+
 function press() {
   if (frozen) return; // or a quick tap would skip the explanation
   if (state === 'over') reset();
@@ -830,9 +914,14 @@ addEventListener('blur', release);
 addEventListener('contextmenu', e => e.preventDefault());
 // iOS opens its copy/paste popup on long-press unless the touch itself is cancelled.
 for (const type of ['touchstart', 'touchmove', 'touchend', 'selectstart']) {
-  document.addEventListener(type, e => e.preventDefault(), { passive: false });
+  // The mute button keeps its defaults, or a tap would never click it.
+  document.addEventListener(type, e => { if (!muteButton.contains(e.target)) e.preventDefault(); }, { passive: false });
 }
-addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) press(); } });
+for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) addEventListener(type, wake, true);
+document.addEventListener('visibilitychange', () => {
+  if (audio) (document.hidden ? audio.suspend() : audio.resume()).catch(() => {});
+});
+addEventListener('keydown', e => { if (e.code === 'Space' && e.target !== muteButton) { e.preventDefault(); if (!e.repeat) press(); } });
 addEventListener('keyup', e => { if (e.code === 'Space') release(); });
 addEventListener('resize', resize);
 
@@ -843,6 +932,7 @@ function frame(now) {
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
   keepBest();
+  listen(dt);
   animateFlyer(dt);
   if (state === 'play') {
     for (const tip of TIPS) {
