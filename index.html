@@ -564,22 +564,116 @@ function flyerPose() {
 
 const SKIN = '#b9784f', SHADE = '#96603f', SHIRT = '#f4efe2', LUNGI = '#3f8f7a', SCARF = '#e0523f';
 
+// Round-ended strokes: [colour, width, ...points], inked together so joints have no seams.
+const limb = (...parts) => {
+  ctx.lineCap = ctx.lineJoin = 'round';
+  for (const ink of [true, false]) for (const [color, width, ...points] of parts) {
+    ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y);
+    for (const q of points.slice(1)) ctx.lineTo(q.x, q.y);
+    ctx.strokeStyle = ink ? INK : color; ctx.lineWidth = width + (ink ? 3 : 0); ctx.stroke();
+  }
+  ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+};
+const blob = (color, path) => {
+  ctx.beginPath(); path(); ctx.fillStyle = color; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
+};
+
+// The rooftop the flyer stands on, in dimmer colours than the flyer. Tank, friend and most
+// pigeons stand left of the flyer, so they only show where the screen is wide enough.
+const ROOF_END = 98, WALL = FLOOR - 15;
+const PIGEONS = [[80, 0], [-79, 3.1], [-98, 5.7], [-212, 1.6], [-231, 7.9], [-318, 4.4]]; // [x, when it flutters]
+
+function drawPigeon(x, after) {
+  const t = (air + after) % 9 / 1.1; // a short hop every nine seconds
+  const up = t < 1 ? Math.sin(Math.PI * t) ** 2 : 0, way = after * 10 % 2 < 1 ? 1 : -1;
+  ctx.save(); ctx.translate(x + (t < 1 ? Math.sin(2 * Math.PI * t) * 3 : 0), WALL - 5.5 - up * 11); ctx.scale(way, 1);
+  limb(['#5b5d74', 2.5, { x: -3, y: 0 }, { x: -8, y: 1.5 }]); // tail
+  blob('#73758c', () => ctx.ellipse(0, 0, 5.5, 3.8, -0.25, 0, Math.PI * 2));
+  blob('#5f7a78', () => ctx.arc(4.5, -4.5, 2.6, 0, Math.PI * 2));
+  line(7, -4.3, 9, -3.8, '#a5834f');
+  const beat = up ? Math.sin(t * 38) * 6 * up : 0; // wing folded, or beating in the air
+  blob('#5b5d74', () => { ctx.moveTo(2, -1.5); ctx.quadraticCurveTo(-2, -2 - beat * 1.4 - up * 3, -7, 0.5 - beat); ctx.quadraticCurveTo(-2, 3, 2, -1.5); });
+  ctx.restore();
+}
+
+function drawCat(x) {
+  const flick = Math.sin(air * 1.3) * 2.5, fur = '#86644a';
+  limb([fur, 2.2, { x: x - 4, y: FLOOR - 3 }, { x: x - 9, y: FLOOR - 4 }, { x: x - 11 + flick * 0.4, y: FLOOR - 9 }, { x: x - 9 + flick, y: FLOOR - 13 }]);
+  blob(fur, () => ctx.ellipse(x, FLOOR - 6.5, 5, 6.5, 0, 0, Math.PI * 2));
+  blob(fur, () => { // head and ears
+    ctx.moveTo(x - 4.5, FLOOR - 15); ctx.lineTo(x - 4, FLOOR - 21); ctx.lineTo(x - 0.5, FLOOR - 18.5);
+    ctx.lineTo(x + 2.5, FLOOR - 18.5); ctx.lineTo(x + 6, FLOOR - 21); ctx.lineTo(x + 6.5, FLOOR - 15); ctx.ellipse(x + 1, FLOOR - 14.5, 5.5, 4.5, 0, 0, Math.PI);
+  });
+  ctx.fillStyle = '#b89a5a'; ctx.fillRect(x - 1, FLOOR - 15.5, 1.6, 1.8); ctx.fillRect(x + 3, FLOOR - 15.5, 1.6, 1.8);
+}
+
+function drawFriend(x) {
+  const { lift, dip, arm } = jump(), sad = flyer.body.slump;
+  const skin = '#84583f', dress = '#7d5670';
+  const hip = { x: 0, y: -20 + dip - lift }, shoulder = { x: 1 + 2 * sad, y: hip.y - 21 + 2 * sad + Math.sin(air * 2.2) * 0.5 };
+  const at = (p, dx, dy) => ({ x: p.x + dx, y: p.y + dy });
+  ctx.save(); ctx.translate(x, FLOOR); ctx.scale(0.92, 0.92);
+
+  // The arm in the air pumps gently, and drops when the string is cut.
+  const wave = Math.sin(air * 3) * 1.5 * (1 - sad);
+  const raised = towards(at(shoulder, 17 + wave + 2 * arm, -21 - 4 * arm), at(shoulder, 9, 19), sad);
+  limb([skin, 4.5, shoulder, joint(shoulder, raised, 13, 1), raised], [dress, 6, shoulder, towards(shoulder, raised, 0.35)]);
+  blob(skin, () => ctx.arc(raised.x, raised.y, 4.5, 0, Math.PI * 2));
+
+  for (const dx of [-4, 5]) { // legs
+    const top = at(hip, dx * 0.5, 0), foot = { x: dx, y: -3 - lift };
+    limb(['#4d5a66', 6, top, joint(top, foot, 10, -1), foot], [skin, 4, foot, at(foot, 4, 0.5)]);
+  }
+  const grip = at(shoulder, -11, 17);
+  for (const [turn, color] of [[0.02, '#8573a0'], [-0.62, '#a08250'], [-1.25, '#6f9488']]) { // spare kites, fanned in one hand
+    ctx.save(); ctx.translate(grip.x, grip.y); ctx.rotate(turn + 0.1 * sad);
+    blob(color, () => { ctx.moveTo(0, 0); ctx.lineTo(9.5, -14); ctx.lineTo(0, -30); ctx.lineTo(-9.5, -14); ctx.closePath(); });
+    line(0, 0, 0, -30, INK); ctx.beginPath(); ctx.moveTo(-9.5, -14); ctx.quadraticCurveTo(0, -25, 9.5, -14); ctx.stroke(); ctx.restore();
+  }
+  limb([dress, 14, at(shoulder, 0, 5), at(hip, 0, -3)], [dress, 16, at(hip, 0, -2), at(hip, 0, 4)]);
+  limb([skin, 4.5, shoulder, joint(shoulder, grip, 12, 1), grip], [dress, 6, shoulder, towards(shoulder, grip, 0.45)]);
+  blob(skin, () => ctx.arc(grip.x, grip.y, 4.5, 0, Math.PI * 2));
+
+  ctx.translate(shoulder.x + 1, shoulder.y - 13); ctx.rotate(-0.12 * (1 - sad) + 0.4 * sad);
+  blob(INK, () => ctx.arc(-11, -8, 5.5, 0, Math.PI * 2)); // bun
+  blob(skin, () => ctx.arc(0, 0, 11.5, 0, Math.PI * 2));
+  blob(INK, () => { ctx.arc(-0.5, -0.5, 12, Math.PI * 0.75, Math.PI * 1.9); ctx.quadraticCurveTo(2, -8, -3, -1); ctx.quadraticCurveTo(-5, 5, -9, 8); });
+  ctx.strokeStyle = ctx.fillStyle = INK; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.ellipse(6, -0.5, 1.3, sad > 0.5 ? 0.6 : 2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath();
+  if (sad > 0.5) { ctx.arc(7, 8, 2, Math.PI, 0); ctx.stroke(); } else { ctx.arc(6.8, 4, 2.6, 0, Math.PI); ctx.fill(); }
+  ctx.restore();
+}
+
+function drawRoof() {
+  const { left } = view, box = (color, x, y, w, h) => { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); };
+  if (left < -205) { // water tank
+    const x = -172;
+    for (const dx of [-17, 15]) box(INK, x + dx - 0.75, WALL - 14, 4.5, 30);
+    blob('#4b4763', () => ctx.roundRect(x - 23, WALL - 58, 46, 46, 6));
+    box('#5d5878', x - 17, WALL - 54, 7, 38); // a dull shine
+    for (const y of [-44, -28]) line(x - 22, WALL + y, x + 22, WALL + y, INK);
+    blob('#4b4763', () => ctx.roundRect(x - 9, WALL - 63, 18, 5, 2));
+    limb(['#5d5878', 2, { x: x + 23, y: WALL - 20 }, { x: x + 31, y: WALL - 20 }, { x: x + 31, y: FLOOR }]); // pipe
+  }
+  // Parapet, with a post at the end, then the floor.
+  box('#4a4460', left, WALL, ROOF_END - left, FLOOR - WALL);
+  for (let x = ROOF_END - 24; x > left; x -= 24) box('#3d3852', x, WALL + 3, 1.5, FLOOR - WALL);
+  box('#6f6786', left, WALL, ROOF_END - left, 3);
+  box(INK, left, WALL - 1, ROOF_END - left, 1);
+  blob('#5a5372', () => ctx.rect(ROOF_END - 7, WALL - 4, 7, FLOOR - WALL + 4));
+  box('#2b2940', left, FLOOR, ROOF_END - left, 8); box('#a08d68', left, FLOOR, ROOF_END - left, 2);
+
+  // A phone has room for one of them beside the reel, so there the cat takes the pigeon's place.
+  const wide = left < -140;
+  for (const [x, after] of PIGEONS) if (wide && x > left + 10) drawPigeon(x, after);
+  drawCat(wide ? -119 : 80);
+  if (left < -38) drawFriend(-29);
+}
+
 function drawFlyer() {
   const p = flyerPose(), won = flyer.cheer > 0, lost = flyer.arms.slump > 0.5;
-  // Round-ended strokes: [colour, width, ...points], inked together so joints have no seams.
-  const limb = (...parts) => {
-    ctx.lineCap = ctx.lineJoin = 'round';
-    for (const ink of [true, false]) for (const [color, width, ...points] of parts) {
-      ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y);
-      for (const q of points.slice(1)) ctx.lineTo(q.x, q.y);
-      ctx.strokeStyle = ink ? INK : color; ctx.lineWidth = width + (ink ? 3 : 0); ctx.stroke();
-    }
-    ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
-  };
-  const blob = (color, path) => {
-    ctx.beginPath(); path(); ctx.fillStyle = color; ctx.fill();
-    ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
-  };
   const drawArm = ({ hand, elbow }, skin, sleeve) => {
     limb([skin, 4.5, p.shoulder, elbow, hand], [sleeve, 6.5, p.shoulder, towards(p.shoulder, elbow, 0.75)]);
     blob(skin, () => ctx.arc(hand.x, hand.y, FIST, 0, Math.PI * 2));
@@ -587,10 +681,6 @@ function drawFlyer() {
   const drawLeg = ({ top, knee, foot }, skin, cloth) => {
     limb([skin, 5, top, knee, foot], [skin, 4.5, foot, { x: foot.x + 4, y: foot.y + 0.5 }], [cloth, 8, top, towards(top, knee, 0.8)]);
   };
-
-  // Ledge.
-  ctx.fillStyle = '#2b2940'; ctx.fillRect(view.left, FLOOR, 80 - view.left, 8);
-  ctx.fillStyle = '#e9cf8e'; ctx.fillRect(view.left, FLOOR, 80 - view.left, 2);
 
   // The natai, the reel the spare string is wound on.
   const reel = { x: ANCHOR.x + 18, y: FLOOR - 11 };
@@ -665,7 +755,7 @@ function draw() {
   drawSides();
 
   const cutLoose = state === 'over' && hit && !frozen;
-  drawFlyer(); // before every string, so none is hidden
+  drawRoof(); drawFlyer(); // before every string, so none is hidden
 
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1);

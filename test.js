@@ -623,7 +623,7 @@ const assert = require('assert');
         [drawAside, drawSides] = real;
         for (let i = 0; i < a.length; i += 4) {
           const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
-          if (!d) continue;
+          if (d < 2) continue; // rounding where edges are smoothed
           const x = (i / 4 % canvas.width - offX) / scale;
           out[x >= 0 && x < W ? 'play' : 'beside']++;
         }
@@ -643,17 +643,54 @@ const assert = require('assert');
     await wide.close();
   }
 
+  // The foreground rooftop: low, dimmer than the flyer, reacting to cuts, still under reduced motion.
+  for (const [width, height, friend] of [[390, 844, false], [820, 1180, true], [1180, 820, true], [800, 450, true]]) {
+    const roof = await browser.newPage({ viewport: { width, height } }), size = `${width}x${height}`;
+    roof.on('pageerror', e => errors.push(e.message));
+    await roof.goto('file://' + __dirname + '/index.html');
+    const found = await roof.evaluate(() => {
+      frame = () => {}; reset();
+      const picture = (...draws) => { // what these paint, on nothing
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.setTransform(scale, 0, 0, scale, offX, offY);
+        for (const d of draws) d();
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height); let top = canvas.height, bright = 0, end = 0, sum = 0;
+        for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200) {
+          const y = Math.floor(i / 4 / canvas.width), x = i / 4 % canvas.width;
+          top = Math.min(top, y); end = Math.max(end, x); bright = Math.max(bright, 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+          sum = (sum * 31 + data[i] + data[i + 1] * 3 + data[i + 2] * 7 + i) % 1000003;
+        }
+        return { top, bright, end: (end - offX) / scale, sum };
+      };
+      const realFriend = drawFriend; let shown = false, lifts = [];
+      const out = { roofs: [], flyer: picture(drawFlyer) };
+      drawFriend = x => { shown = true; realFriend(x); };
+      for (air = 0; air < 9; air += 0.3) out.roofs.push(picture(drawRoof));
+      air = 4.05; score = 1;
+      const friendTop = () => picture(() => shown && realFriend(-29)).top;
+      const rest = friendTop(); for (let i = 0; i < 40; i++) { animateFlyer(1 / 60); lifts.push(rest - friendTop()); }
+      drawFriend = realFriend;
+      return { ...out, shown, jump: Math.max(...lifts) / scale, landed: Math.abs(lifts.at(-1)) / scale, middle: canvas.height / 2, edge: ROOF_END };
+    });
+    assert.strictEqual(found.shown, friend, `${size}: friend`);
+    assert(found.roofs.every(r => r.top > found.middle), `${size}: all below the middle of the screen`);
+    assert(found.roofs.every(r => r.bright < found.flyer.bright - 60), `${size}: dimmer than the flyer: ${found.roofs[0].bright.toFixed(0)} against ${found.flyer.bright.toFixed(0)}`);
+    assert(found.roofs.every(r => r.end <= found.edge + 2), `${size}: stays in its corner`);
+    assert(new Set(found.roofs.map(r => r.sum)).size > 5, `${size}: gently alive`);
+    if (friend) assert(found.jump > 7 && found.landed < 1.5, `${size}: friend jumps on a cut and lands: ${found.jump}, ${found.landed}`);
+    await roof.close();
+  }
+
   // Buildings never scroll; clouds and birds never stop, not even while a cut is frozen or after it.
   const still = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   await still.goto('file://' + __dirname + '/index.html');
   const paint = () => still.evaluate(() => {
     const only = (...keep) => { // a picture of just these
-      const real = [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawKite, text, string, outlined], none = () => {};
-      const [a, c, r, s] = real; drawFlyer = drawKite = text = string = outlined = none;
+      const real = [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawRoof, drawKite, text, string, outlined], none = () => {};
+      const [a, c, r, s] = real; drawFlyer = drawRoof = drawKite = text = string = outlined = none;
       drawAside = keep.includes('sky') ? a : none; drawClouds = keep.includes('sky') ? c : none;
       drawRooftops = keep.includes('roofs') ? r : none; drawSides = keep.includes('roofs') ? () => { const l = sides.lines; sides.lines = []; s(); sides.lines = l; } : none;
       draw(); const picture = canvas.toDataURL();
-      [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawKite, text, string, outlined] = real;
+      [drawAside, drawClouds, drawRooftops, drawSides, drawFlyer, drawRoof, drawKite, text, string, outlined] = real;
       return picture;
     };
     skyAt = 0; return { roofs: only('roofs'), sky: only('sky'), frozen, state };
