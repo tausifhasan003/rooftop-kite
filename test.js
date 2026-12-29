@@ -950,7 +950,7 @@ const assert = require('assert');
     assert(jumpiest <= 5, `smooth: moved ${jumpiest.toFixed(1)}px in one frame`);
   }
 
-  // Reactions: a hop on a cut, a slump when cut, neither in the way of the next run.
+  // Reactions: a hop on a cut, a slump when cut, a flinch on a crash; none in the way of the next run.
   const reactions = () => page.evaluate(() => {
     rest(); const still = flyerPose();
     state = 'play'; kite.y = 200; film(0.6); const ready = flyerPose();
@@ -958,8 +958,21 @@ const assert = require('assert');
       gap: Math.min(...[f.p.far.elbow, f.p.far.hand].map(q => Math.hypot(q.x - f.p.skull.x, q.y - f.p.skull.y))) }));
     state = 'over'; hit = { x: 100, y: 400 }; const slump = film(0.8).map(f => ({ down: f.p.skull.y - ready.skull.y, nod: f.p.nod, holding: f.holding }));
     reset(); state = 'play'; const back = film(0.6).at(-1).p.skull.y - ready.skull.y;
-    rest(); state = 'over'; hit = null; const fall = film(0.5).map(f => f.p.skull.y - still.skull.y);
-    rest(); return { hop, slump, back, fall };
+    const look = f => ({ face: f.p.face, x: f.p.skull.x - still.skull.x, down: f.p.skull.y - still.skull.y, holding: f.holding, up: still.nearLeg.foot.y - f.p.nearLeg.foot.y,
+      behind: f.p.near.hand.x - f.p.skull.x, above: f.p.near.hand.y - f.p.shoulder.y, free: Math.hypot(f.p.near.hand.x - ANCHOR.x, f.p.near.hand.y - ANCHOR.y),
+      held: Math.hypot(f.p.far.hand.x - ANCHOR.x, f.p.far.hand.y - ANCHOR.y), pose: JSON.stringify([f.p.hip, f.p.near, f.p.far, f.p.nod]) });
+    rest(); state = 'over'; hit = null; const fall = film(0.9).map(look);
+    // Restarting stands him up before a single frame has passed.
+    const fresh = () => { const p = flyerPose(); return { face: p.face, x: p.skull.x - still.skull.x, down: p.skull.y - still.skull.y, left: FOLLOW.reduce((sum, [part]) => sum + flyer[part].slump, 0) }; };
+    press(); release(); const crashReset = { ...fresh(), state };
+    rest(); state = 'over'; hit = { x: 100, y: 400 }; const cut = film(0.9).map(look);
+    press(); release(); const cutReset = { ...fresh(), state };
+    // Lost in the middle of a cheer: the jump and the raised arm end at once.
+    const stopped = [null, { x: 100, y: 400 }].map(where => {
+      rest(); state = 'play'; kite.y = 200; film(0.1); score++; film(0.25);
+      state = 'over'; hit = where; return film(0.5).map(look);
+    });
+    rest(); return { hop, slump, back, fall, cut, crashReset, cutReset, stopped };
   });
   const moving = await reactions();
   assert(Math.max(...moving.hop.map(f => f.up)) > 7, 'both feet leave the ledge on a cut');
@@ -970,12 +983,23 @@ const assert = require('assert');
   assert(moving.slump[2].down < moving.slump[24].down && moving.slump[24].down > 4 && moving.slump[24].nod > 0.3, 'slumps within 0.4s, not instantly');
   assert([...moving.hop, ...moving.slump].every(f => f.holding), 'never lets go of the string');
   assert(Math.abs(moving.back) < 1.5, 'stands up again as the next run starts');
-  assert(moving.fall.every(d => Math.abs(d) < 1.5), 'no slump for hitting the roof');
+  // Hitting the roof: a flinch first, then a slump of its own.
+  const faces = list => list.map(f => f.face).filter((f, i, all) => f !== all[i - 1]);
+  const told = JSON.stringify([faces(moving.fall), faces(moving.cut), moving.fall[8], moving.fall.at(-1), moving.cut.at(-1)], (k, v) => k === 'pose' ? undefined : v);
+  assert.deepStrictEqual([faces(moving.fall), faces(moving.cut)], [['startled', 'wince'], ['smile', 'sad']], `no smile after a crash; a cut as before: ${told}`);
+  assert(moving.fall[8].x < -3 && moving.fall[8].free > 15, `jerks back and lets go with one hand: ${told}`);
+  const rueful = moving.fall.at(-1), beaten = moving.cut.at(-1);
+  assert(rueful.down > 4 && rueful.behind < -3 && rueful.above < -8 && beaten.above > 8, `slumps with a hand behind his head, unlike after a cut: ${told}`);
+  assert(moving.fall.every(f => f.held < 5.5), 'one hand keeps the string');
+  for (const [name, after] of [['crash', moving.crashReset], ['cut', moving.cutReset]])
+    assert(after.state === 'play' && after.face === 'smile' && after.left === 0 && Math.abs(after.x) < 1.5 && Math.abs(after.down) < 1.5, `${name}: restart resets him at once: ${JSON.stringify(after)}`);
+  for (const list of moving.stopped) assert(list.slice(8).every(f => f.up === 0 && f.face !== 'cheer' && f.face !== 'smile' && f.held < 5.5), `cheering stops: ${JSON.stringify(list.slice(8, 12), (k, v) => k === 'pose' ? undefined : v)}`);
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const calmed = await reactions();
   assert(calmed.hop.every(f => f.up === 0) && calmed.hop[0].fist > 25, 'reduced motion: cheers without jumping');
   assert(calmed.slump[0].down > 4 && calmed.slump.every(f => f.down === calmed.slump[0].down), 'reduced motion: still pose, no movement');
+  assert(calmed.fall[0].face === 'wince' && calmed.fall[0].behind < -3 && new Set(calmed.fall.map(f => f.pose)).size === 1, 'reduced motion: the rueful pose at once, no flinch');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // In the running game: the loop drives it, the slump plays during the death freeze, restart is no later.
@@ -990,6 +1014,11 @@ const assert = require('assert');
   await page.waitForTimeout(400);
   await page.keyboard.press('Space');
   assert.strictEqual(await page.evaluate(() => state), 'play', 'restart at once');
+  await page.evaluate(() => { rest(); state = 'play'; spawnIn = 1e9; kite.y = 499.5; kite.vy = 100; });
+  await page.waitForTimeout(100);
+  assert.deepStrictEqual(await page.evaluate(() => [state, flyerPose().face]), ['over', 'startled'], 'flinches as the kite hits the roof');
+  await page.keyboard.press('Space');
+  assert.deepStrictEqual(await page.evaluate(() => [state, flyerPose().face]), ['play', 'smile'], 'restart mid-flinch, at once');
 
   // Reduced motion: scenery, tails, tugs, spool and tumbling hold still; the game itself still moves.
   const moves = async reducedMotion => {
@@ -1161,10 +1190,16 @@ const assert = require('assert');
       air = 4.05; score = 1;
       const friendTop = () => picture(() => shown && realFriend(-29)).top;
       const rest = friendTop(); for (let i = 0; i < 40; i++) { animateFlyer(1 / 60); lifts.push(rest - friendTop()); }
+      const lose = where => { reset(); air = 4.05; for (let i = 0; i < 40; i++) animateFlyer(1 / 60); const idle = picture(() => realFriend(-29)).sum;
+        score = 1; for (let i = 0; i < 20; i++) animateFlyer(1 / 60);
+        state = 'over'; hit = where; for (let i = 0; i < 60; i++) animateFlyer(1 / 60); return [idle, picture(() => realFriend(-29)).sum]; };
+      const lost = [lose(null), lose({ x: 100, y: 400 })];
       drawFriend = realFriend;
-      return { ...out, shown, jump: Math.max(...lifts) / scale, landed: Math.abs(lifts.at(-1)) / scale, middle: canvas.height / 2, edge: ROOF_END };
+      return { ...out, lost, shown, jump: Math.max(...lifts) / scale, landed: Math.abs(lifts.at(-1)) / scale, middle: canvas.height / 2, edge: ROOF_END };
     });
     assert.strictEqual(found.shown, friend, `${size}: friend`);
+    const [[idle, crashed], [, cut]] = found.lost;
+    if (friend) assert(crashed === cut && crashed !== idle, `${size}: friend stops cheering after a crash as after a cut: ${found.lost}`);
     assert(found.roofs.every(r => r.top > found.middle), `${size}: all below the middle of the screen`);
     assert(found.roofs.every(r => r.bright < found.flyer.bright - 60), `${size}: dimmer than the flyer: ${found.roofs[0].bright.toFixed(0)} against ${found.flyer.bright.toFixed(0)}`);
     assert(found.roofs.every(r => r.end <= found.edge + 2), `${size}: stays in its corner`);

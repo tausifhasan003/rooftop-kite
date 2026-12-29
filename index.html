@@ -97,7 +97,8 @@ function reset() {
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = [];
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
-  Object.assign(flyer, { cheer: 0, cuts: 0 });
+  Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
+  settle(); // upright again at once
 }
 
 function makeRival() {
@@ -620,13 +621,25 @@ const CHEER_SECONDS = 0.55, HOP = 9;
 // Three amounts, 0 to 1, describe a pose: pulling, reaching out, slumped (all 0 is idle).
 // The arms ease towards what the game asks for, the body follows the arms, and so on.
 const FOLLOW = [['arms', 28], ['body', 22], ['head', 18], ['scarf', 13]]; // part, quickness
-const flyer = { phase: 0, spool: 0, cheer: 0, cuts: 0 }; // cheer: seconds of jump left
-for (const [part] of FOLLOW) flyer[part] = { pull: 0, reach: 0, slump: 0, speed: { pull: 0, reach: 0, slump: 0 } };
+const flyer = { phase: 0, spool: 0, cheer: 0, cuts: 0, crash: 0 }; // cheer: seconds of jump left; crash: seconds since the roof
+function settle() { // at rest: nothing posed, nothing moving
+  for (const [part] of FOLLOW) flyer[part] = { pull: 0, reach: 0, slump: 0, speed: { pull: 0, reach: 0, slump: 0 } };
+}
+settle();
+
+// My kite on the rooftops gets a flinch first, a sharp jerk back, and only then the slump.
+const FLINCH_SECONDS = 0.35;
+function flinch() {
+  const u = flyer.crash / FLINCH_SECONDS;
+  return !u || u >= 1 || calm.matches ? 0 : smooth(u / 0.25) * (1 - smooth((u - 0.6) / 0.4));
+}
 
 // Watches the game and never feeds back into it. Runs through the death freeze.
 function animateFlyer(dt) {
   const playing = state === 'play', pulling = held && playing;
-  let goal = { pull: +pulling, reach: +(playing && !held), slump: +(state === 'over' && !!hit) };
+  flyer.crash = state === 'over' && !hit ? flyer.crash + dt : 0;
+  const lost = state === 'over' && (!!hit || calm.matches || flyer.crash >= 0.7 * FLINCH_SECONDS);
+  let goal = { pull: +pulling, reach: +(playing && !held), slump: +lost };
   for (const [part, quickness] of FOLLOW) {
     const now = flyer[part];
     for (const k of ['pull', 'reach', 'slump']) {
@@ -651,10 +664,11 @@ const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t
 // The jump as it was `late` seconds ago: dip, hop with an arm thrown up, soft landing.
 function jump(late = 0) {
   if (!flyer.cheer) return { lift: 0, dip: 0, arm: 0 };
-  if (calm.matches) return { lift: 0, dip: 0, arm: 1 };
+  const keep = 1 - Math.max(smooth(2 * flyer.arms.slump), smooth(flyer.crash / 0.1)); // losing ends any cheering
+  if (calm.matches) return { lift: 0, dip: 0, arm: keep };
   const u = 1 - (flyer.cheer + late) / CHEER_SECONDS, air = Math.max(0, Math.min(1, (u - 0.2) / 0.55));
   const dip = Math.sin(Math.PI * Math.max(0, Math.min(1, u / 0.2))) + Math.sin(Math.PI * Math.max(0, Math.min(1, (u - 0.75) / 0.25)));
-  return { lift: HOP * 4 * air * (1 - air), dip: 3 * dip, arm: smooth(u / 0.25) * (1 - smooth((u - 0.7) / 0.3)) };
+  return { lift: HOP * 4 * air * (1 - air) * keep, dip: 3 * dip * keep, arm: smooth(u / 0.25) * (1 - smooth((u - 0.7) / 0.3)) * keep };
 }
 
 const towards = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
@@ -672,8 +686,8 @@ function trunk({ pull, reach, slump }, late) {
   const { lift, dip, arm } = jump(late);
   const beat = Math.sin(flyer.phase - late / TUG_SECONDS * Math.PI * 2) * pull; // give with each tug
   const breath = Math.sin(clock * 2.2 - late * 4) * 0.6 * (1 - pull);
-  const lean = 0.06 - 0.28 * pull - 0.06 * reach + 0.2 * slump + 0.1 * arm + beat * 0.02;
-  const hip = { x: 22 + 3 * arm, y: FLOOR - 20 + pull + 4 * slump + dip + beat * 0.3 - lift };
+  const lean = 0.06 - 0.28 * pull - 0.06 * reach + 0.2 * slump + 0.1 * arm + beat * 0.02 - 0.24 * flinch();
+  const hip = { x: 22 + 3 * arm, y: FLOOR - 20 + pull + 4 * slump + dip + beat * 0.3 - lift + 2.5 * flinch() };
   return { hip, lean, lift, shoulder: offset(hip, 0, -21 + breath, lean) };
 }
 
@@ -686,7 +700,8 @@ function flyerPose() {
   const skull = { x: shoulder.x + (1.5 - 2 * head.pull + head.reach) * (1 - cheer.arm) - 6 * cheer.arm + 3 * head.slump + headDrag.x * 0.5, y: shoulder.y - 13.5 + 3 * head.slump + headDrag.y * 0.4 };
   // Looks ahead when resting, up at the kite when pulling, down when cut.
   const up = Math.max(-0.6, Math.atan2(kite.y - skull.y, kite.x - skull.x) * 0.6);
-  const nod = -0.05 + (up + 0.05) * Math.max(head.pull, cheer.arm) + 0.5 * head.slump;
+  const jolt = flinch(), crashed = flyer.crash > 0;
+  const nod = -0.05 + (up + 0.05) * Math.max(head.pull, cheer.arm) + 0.5 * head.slump - 0.3 * jolt;
 
   // Both fists are on the string. The far one stays on the point it starts from; the near one
   // is just below that, tugs back to the belly to pull, and slides just above it to let out.
@@ -695,19 +710,25 @@ function flyerPose() {
   let near = towards(offset(ANCHOR, SPREAD * (2 * arms.reach - 1), 0, along), belly, tug), far = ANCHOR;
   near = towards(near, ANCHOR, Math.min(1, 5 * cheer.arm)); // one hand cheers, this one keeps the string
   far = towards(far, offset(shoulder, 21, -23, 0), cheer.arm); // out past the face
-  far = towards(far, ANCHOR, Math.min(1, 5 * arms.slump)); // cut: this one keeps it, the other hangs
+  const off = Math.max(arms.slump, jolt); // how far the near hand is from its work
+  far = towards(far, ANCHOR, Math.min(1, 5 * off)); // lost: this one keeps it
   // The string ends, and the spool's thread begins, in whichever fist is lower.
-  const end = towards(near, ANCHOR, Math.min(1, 2 * arms.reach + 5 * arms.slump));
-  near = towards(near, { x: hip.x + 4, y: hip.y + 5 }, arms.slump);
+  const end = towards(near, ANCHOR, Math.min(1, 2 * arms.reach + 5 * off));
+  // The other hand hangs after a cut, and goes to the back of his head after a crash.
+  near = towards(near, crashed ? offset(skull, -8, -9, 0) : { x: hip.x + 4, y: hip.y + 5 }, arms.slump);
+  near = towards(near, offset(shoulder, 17, -5, 0), jolt); // flung up in surprise
   const turn = along + (Math.atan2(ANCHOR.y - belly.y, ANCHOR.x - belly.x) - along) * tug;
   // Arms hang from below the chin. Elbows bend more to pull and straighten to let out.
   const top = offset(shoulder, 0, 4, lean);
-  const arm = (hand, turn) => ({ hand, turn, top, elbow: joint(top, hand, 12 + 1.5 * arms.pull - 2.5 * arms.reach, 1) });
+  const arm = (hand, turn, side = 1, more = 0) => ({ hand, turn, top, elbow: joint(top, hand, 12 + 1.5 * arms.pull - 2.5 * arms.reach + more, side) });
   const leg = (x, dx) => {
     const top = { x: hip.x + dx, y: hip.y }, foot = { x, y: FLOOR - 3 - lift };
     return { top, foot, knee: joint(top, foot, 10, -1) };
   };
-  return { hip, lean, shoulder, skull, nod, tail, end, near: arm(near, turn), far: arm(far, along), nearLeg: leg(15, -2.5), farLeg: leg(28, 2.5) };
+  const face = crashed ? (arms.slump < 0.5 ? 'startled' : 'wince') : arms.slump > 0.5 ? 'sad' : flyer.cheer > 0 ? 'cheer' : 'smile';
+  const onHead = crashed && arms.slump > 0.5; // that arm goes behind his head, the palm lies on top
+  return { hip, lean, shoulder, skull, nod, tail, end, face, onHead, near: arm(near, turn, crashed ? 1 - 2 * arms.slump : 1, crashed ? 5 * arms.slump : 0), far: arm(far, along),
+    nearLeg: leg(15, -2.5), farLeg: leg(28, 2.5) };
 }
 
 const SKIN = '#b9784f', SHADE = '#96603f', SHIRT = '#f4efe2', LUNGI = '#3f8f7a', SCARF = '#e0523f';
@@ -757,7 +778,7 @@ function drawCat(x) {
 }
 
 function drawFriend(x) {
-  const { lift, dip, arm } = jump(), sad = flyer.body.slump;
+  const { lift, dip, arm } = jump(), sad = Math.max(flyer.body.slump, smooth(flyer.crash / 0.25)); // drops the cheer as I crash
   const skin = '#84583f', dress = '#7d5670';
   const hip = { x: 0, y: -20 + dip - lift }, shoulder = { x: 1 + 2 * sad, y: hip.y - 21 + 2 * sad + Math.sin(air * 2.2) * 0.5 };
   const at = (p, dx, dy) => ({ x: p.x + dx, y: p.y + dy });
@@ -823,7 +844,7 @@ function drawRoof() {
 const REEL = { x: ANCHOR.x + 18, y: FLOOR - 11 };
 
 function drawFlyer() {
-  const p = flyerPose(), won = flyer.cheer > 0, lost = flyer.arms.slump > 0.5;
+  const p = flyerPose();
   const drawArm = ({ top, hand, elbow }, skin, sleeve) => {
     limb([skin, 4.5, top, elbow, hand], [sleeve, 6.5, top, towards(top, elbow, 0.75)]);
   };
@@ -851,6 +872,7 @@ function drawFlyer() {
   limb([LUNGI, 9, offset(p.hip, -3.5, -1, p.lean), offset(p.hip, 3.5, -1, p.lean)]); // folded lungi
   limb([SCARF, 4.5, offset(p.shoulder, -6, -1, p.lean), offset(p.shoulder, 1, 1.5, p.lean), offset(p.shoulder, 6.5, -1, p.lean)]);
 
+  if (p.onHead) drawArm(p.near, SKIN, SHIRT);
   ctx.save();
   ctx.translate(p.skull.x, p.skull.y); ctx.rotate(p.nod);
   blob(SKIN, () => ctx.arc(12, 2, 2.2, 0, Math.PI * 2)); // nose
@@ -864,22 +886,32 @@ function drawFlyer() {
   ctx.fillStyle = '#d8875f'; ctx.beginPath(); ctx.arc(4, 5, 2.2, 0, Math.PI * 2); ctx.fill(); // cheek
   ctx.strokeStyle = ctx.fillStyle = INK; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
   const curve = (x, y, wide, bend) => { ctx.beginPath(); ctx.moveTo(x - wide, y); ctx.quadraticCurveTo(x, y + bend, x + wide, y); ctx.stroke(); };
-  if (lost) { curve(6.8, 0.5, 1.8, 1.6); curve(8.2, 7.8, 2, -2.4); line(4.2, -3.2, 8.8, -4.8, INK); }
-  else if (won) { curve(6.8, 0, 1.9, -3); ctx.beginPath(); ctx.arc(7.8, 4.8, 2.8, 0, Math.PI); ctx.fill(); }
+  if (p.face === 'sad') { curve(6.8, 0.5, 1.8, 1.6); curve(8.2, 7.8, 2, -2.4); line(4.2, -3.2, 8.8, -4.8, INK); }
+  else if (p.face === 'startled') { // wide eye, raised brow, open mouth
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(6.8, -0.8, 2.4, 3, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(7.4, -0.8, 1.1, 0, Math.PI * 2); ctx.fill();
+    line(4.4, -6.4, 9.4, -6.8, INK); ctx.beginPath(); ctx.ellipse(8.4, 7, 1.9, 2.5, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  else if (p.face === 'wince') { // eye screwed shut, wobbly mouth
+    line(5, -2.8, 8.8, -0.6, INK); line(8.8, -0.6, 5, 1.4, INK);
+    ctx.beginPath(); ctx.moveTo(5.4, 7.4); ctx.quadraticCurveTo(6.6, 5.6, 7.8, 7.2); ctx.quadraticCurveTo(9, 8.8, 10.4, 6.8); ctx.stroke();
+  }
+  else if (p.face === 'cheer') { curve(6.8, 0, 1.9, -3); ctx.beginPath(); ctx.arc(7.8, 4.8, 2.8, 0, Math.PI); ctx.fill(); }
   else { ctx.beginPath(); ctx.ellipse(6.8, -0.5, 1.4, 2.2, 0, 0, Math.PI * 2); ctx.fill(); curve(8, 6, 1.9, 1.6); }
   ctx.lineCap = 'butt';
   ctx.restore();
 
-  drawArm(p.near, SKIN, SHIRT);
+  if (!p.onHead) drawArm(p.near, SKIN, SHIRT);
 }
 
 // Drawn after my string, so the fingers close over it and hide where it ends.
 function drawGrip(color) {
-  const { near, far, end } = flyerPose();
+  const { near, far, end, onHead } = flyerPose();
   ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.quadraticCurveTo((end.x + REEL.x) / 2, (end.y + REEL.y) / 2 + 3, REEL.x - 6, REEL.y - 5);
   ctx.strokeStyle = '#d8d8e0'; ctx.lineWidth = 0.75; ctx.stroke();
   ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.lineTo(ANCHOR.x, ANCHOR.y); outlined(color, 3);
   for (const [{ hand, turn }, skin] of [[far, SHADE], [near, SKIN]]) {
+    if (onHead && skin === SKIN) { blob(skin, () => ctx.ellipse(hand.x, hand.y, 6.5, 4.5, -0.6, 0, Math.PI * 2)); line(hand.x - 0.5, hand.y - 0.5, hand.x + 4, hand.y - 3.5, INK); line(hand.x + 1, hand.y + 1.5, hand.x + 5.5, hand.y - 1.5, INK); continue; } // open palm
     ctx.save(); ctx.translate(hand.x, hand.y); ctx.rotate(turn); // x runs along the string
     blob(skin, () => ctx.roundRect(-4.5, -FIST, 9, 2 * FIST, 3.5));
     ctx.lineWidth = 0.9; // fingers, then the thumb over them
