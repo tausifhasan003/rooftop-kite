@@ -20,19 +20,20 @@ const W = 360, H = 640, DT = 1 / 120;
 // Tuning
 const LIFT = 1350, GRAVITY = 700, MAX_V = 220, TOP = 70, ROOF = 500;
 const CEILING_GRACE = 0.5, FLASH = 0.25; // seconds a hold stays "rising" at the top; warning blink
+const REFILL = 0.2; // seconds the button must be up to earn that time again
 const ANCHOR = { x: 20, y: H }, KITE_X = 200, RIVAL_REEL = 160;
 // Difficulty: unchanged for 20s of play, then a step every 15s, none after 2 minutes.
 // Each step makes new rivals 5% faster and the gap between them 5% shorter.
 const RAMP_START = 20, RAMP_EVERY = 15, RAMP_END = 120, SPEED_STEP = 0.05, GAP_STEP = 0.05;
 const level = t => t < RAMP_START ? 0 : Math.floor((Math.min(t, RAMP_END) - RAMP_START) / RAMP_EVERY) + 1;
 
-let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt, atTop; // skyAt: 0 sunset, 1 night, 2 dawn
+let state, kite, rivals, score, spawnIn, hit, elapsed, skyAt, atTop, offFor; // skyAt: 0 sunset, 1 night, 2 dawn
 let held = false, clock = 0, frozen = 0; // seconds left of the pause after a cut
 
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.5; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0;
+  rivals = []; score = 0; spawnIn = 0.5; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0;
 }
 
 function makeRival() {
@@ -54,11 +55,13 @@ function intersect(a, b, c, d) {
 
 const anchorOf = r => ({ x: r.x + RIVAL_REEL, y: H });
 
-// Holding counts as rising, except once this hold has used up its time against the ceiling.
-const rising = () => kite.vy < 0 || (held && atTop < CEILING_GRACE);
+// Holding counts as rising, except against the ceiling once its time there is used up.
+const rising = () => kite.vy < 0 || (held && (kite.y > TOP || atTop < CEILING_GRACE));
 
 function step() {
   elapsed += DT;
+  offFor = held ? 0 : offFor + DT;
+  if (offFor >= REFILL) atTop = 0;
   kite.vy = Math.max(-MAX_V, Math.min(MAX_V, kite.vy + (held ? -LIFT : GRAVITY) * DT));
   kite.y += kite.vy * DT;
   if (kite.y < TOP) { kite.y = TOP; kite.vy = 0; if (held) atTop += DT; }
@@ -282,7 +285,8 @@ function draw() {
   const mine = up ? '#ffd23f' : '#4fc3f7';
   // Two white blinks in the last quarter second before the ceiling turns the kite blue.
   const warning = atTop - (CEILING_GRACE - FLASH);
-  const blink = up && held && warning >= 0 && Math.floor(warning / 0.07) % 2 === 0;
+  const blink = up && held && kite.y <= TOP && warning >= 0 && atTop < CEILING_GRACE
+    && Math.floor(warning / 0.07) % 2 === 0;
   const cutLoose = state === 'over' && hit && !frozen;
   if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(kite); }
   else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
@@ -309,7 +313,6 @@ function draw() {
 function press() {
   if (frozen) return; // or a quick tap would skip the explanation
   if (state === 'over') reset();
-  if (!held) atTop = 0; // only a new hold earns more time at the top
   state = 'play'; held = true;
 }
 function release() { held = false; }

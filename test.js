@@ -137,16 +137,31 @@ const assert = require('assert');
     return [state, score, kite.vy > 0];
   }), ['play', 1, true], 'holding is rising');
 
-  // At the ceiling a hold is worth half a second.
+  // At the ceiling a hold is worth half a second; only a 0.2s release earns it again.
   assert.deepStrictEqual(await page.evaluate(() => {
     reset(); held = false; state = 'play'; spawnIn = 1e9; kite.y = TOP; press();
-    const after = seconds => { for (let i = 0; i < seconds * 120; i++) step(); return rising(); };
-    const seen = [after(0.45), after(0.1)];
-    press(); seen.push(after(0.02)); // a second finger is not a new hold
-    release(); press(); seen.push(after(0.02), after(0.6));
+    const after = seconds => { for (let i = 0; i < Math.round(seconds * 120); i++) step(); return rising(); };
+    const let_go = seconds => { release(); after(seconds); press(); };
+    const seen = { allowance: after(0.45), usedUp: after(0.1) };
+    press(); seen.secondFinger = after(0.02);
+    release(); press(); seen.instantFlick = after(0.02);
+    let_go(0.19); seen.climbingBackBelowTop = after(0.01); seen.shortRelease = after(0.5);
+    let_go(0.21); seen.longRelease = after(0.4); seen.usedUpAgain = after(0.4);
     release();
     return seen;
-  }), [true, false, false, true, false], 'half a second per hold at the top');
+  }), { allowance: true, usedUp: false, secondFinger: false, instantFlick: false,
+        climbingBackBelowTop: true, shortRelease: false, longRelease: true, usedUpAgain: false });
+
+  // No warning blink below the ceiling.
+  assert.strictEqual(await page.evaluate(() => {
+    reset(); state = 'play'; spawnIn = 1e9; held = true; kite.y = TOP + 10; atTop = 0.6;
+    let colour; const paint = drawKite;
+    drawKite = (k, c, ...rest) => { if (k === kite) colour = c; paint(k, c, ...rest); };
+    const seen = [];
+    for (atTop of [0.26, 0.6, 0.67]) { draw(); seen.push(colour); }
+    drawKite = paint; held = false;
+    return seen.join();
+  }), '#ffd23f,#ffd23f,#ffd23f', 'blink only at the ceiling');
 
   // The kite blinks white just before it turns blue.
   assert.deepStrictEqual(await page.evaluate(() => [0.1, 0.26, 0.35, 0.42, 0.6].map(seconds => {
@@ -198,10 +213,10 @@ const assert = require('assert');
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
     window.reseed = n => { seed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop });
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed, held, atTop } = s); state = 'play'; frozen = 0;
+      ({ score, spawnIn, elapsed, seed, held, atTop, offFor } = s); state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
       let paths = [snap()];
@@ -211,7 +226,7 @@ const assert = require('assert');
           load(path); if (hold) press(); else release();
           for (let i = 0; i < 24 && state === 'play'; i++) step();
           if (state !== 'play') continue;
-          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score, held, Math.round(atTop * 5)].join();
+          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score, held, Math.round(atTop * 5), Math.round(offFor * 10)].join();
           if (!next.has(key)) next.set(key, snap());
         }
         paths = [...next.values()]
