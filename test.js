@@ -468,10 +468,10 @@ const assert = require('assert');
     const random = Math.random;
     const at = n => {
       let rolls = 0; Math.random = () => (rolls++, 0.9);
-      reset(); state = 'play'; score = n; elapsed = WIND_SECONDS / 4 - DT; spawnIn = 0; held = false; atTop = 0; offFor = 0;
+      reset(); state = 'play'; score = n; elapsed = GUST_SECONDS / 2 - DT; spawnIn = 0; held = false; atTop = 0; offFor = 0;
       step();
       const made = rolls, vx = rivals[0].vx, from = rivals[0].x, gravity = kite.vy / DT;
-      elapsed = WIND_SECONDS / 4 - DT; step();
+      elapsed = GUST_SECONDS / 2 - DT; step();
       const moved = (from - rivals[0].x) / DT;
       Math.random = random;
       return { rolls: made, vx, gravity, pushed: moved - vx };
@@ -484,7 +484,7 @@ const assert = require('assert');
   });
   assert(hard.flat && hard.rising && hard.steps <= 0.051, 'nothing below 50, then little by little');
   assert.deepStrictEqual(hard.marks, [1, 1, 1.5, 1.5]);
-  for (const c of hard.calm) assert.deepStrictEqual([c.rolls, c.vx, c.gravity, +c.pushed.toFixed(6)], [hard.calm[0].rolls, hard.calm[0].vx, hard.calm[0].gravity, 0], 'as before up to 50');
+  for (const c of hard.calm) assert.deepStrictEqual([c.rolls, c.vx, c.gravity, Math.abs(+c.pushed.toFixed(6))], [hard.calm[0].rolls, hard.calm[0].vx, hard.calm[0].gravity, 0], 'as before up to 50');
   assert(Math.abs(hard.calm[0].gravity - 700) < 1e-9, `gravity ${hard.calm[0].gravity}`);
   const near = (a, b) => assert(Math.abs(a - b) < 0.01, `${a} should be ${b}`);
   for (const [got, h] of [[hard.windy, 1], [hard.windier, 1.5]]) {
@@ -531,11 +531,93 @@ const assert = require('assert');
       let now = 0;
       const run = seconds => { for (let i = 0; i < seconds * hz; i++) real(now += 1000 / hz); };
       held = true; run(1); const up = kite.y; held = false; run(1); const down = kite.y; held = true; run(3);
-      return [up, down, rivals[0].x, rivals[0].y, elapsed];
+      return [up, down, kite.x, rivals[0].x, rivals[0].y, elapsed];
     }, hz));
     await timed.close();
   }
   for (const other of rates.slice(1)) other.forEach((v, i) => assert(Math.abs(v - rates[0][i]) < 1e-6, `same at every refresh rate: ${JSON.stringify(rates)}`));
+
+  // Gusts push my kite left and bend its string, smoothly, only above 50, never off screen.
+  const pushed = await page.evaluate(() => [0, 50, 70, 120, 400].map(n => {
+    reset(); state = 'play'; score = n; spawnIn = 1e9;
+    const xs = [], bows = [];
+    for (let i = 0; i < 120 * GUST_SECONDS * 2; i++) {
+      held = kite.y > 300; step();
+      xs.push(kite.x); bows.push(bend(ANCHOR, { x: KITE_X, y: 300 }, 5).x);
+    }
+    return { n, state, left: Math.min(...xs), right: Math.max(...xs), jump: Math.max(...xs.slice(1).map((x, i) => Math.abs(x - xs[i]))), bow: Math.max(...bows) - Math.min(...bows) };
+  }));
+  for (const p of pushed) {
+    const reach = p.n <= 50 ? 0 : p.n === 70 ? 22 : 33;
+    assert(p.state === 'play' && Math.abs(p.right - 200) < 1e-9 && Math.abs(p.left - (200 - reach)) < 0.01, `pushed ${reach} at ${p.n}: ${JSON.stringify(p)}`);
+    assert(p.jump < 0.25 && (reach ? p.bow > reach / 2 : p.bow === 0), `smooth, and the string bows only above 50: ${JSON.stringify(p)}`);
+  }
+
+  // Above 50 the cut check follows the strings exactly as drawn: compare with the canvas itself.
+  const matched = await page.evaluate(() => {
+    let seed = 31; const roll = (a, b) => a + (seed = seed * 16807 % 2147483647) / 2147483647 * (b - a);
+    const real = { move: ctx.moveTo, curve: ctx.quadraticCurveTo, stroke: ctx.stroke };
+    let drawn, from, path;
+    ctx.moveTo = function (x, y) { from = { x, y }; path = null; real.move.call(this, x, y); };
+    ctx.quadraticCurveTo = function (cx, cy, x, y) { path = { a: from, c: { x: cx, y: cy }, b: { x, y } }; real.curve.call(this, cx, cy, x, y); };
+    ctx.stroke = function () { if (path && (this.lineWidth === 5 || this.lineWidth === 4) && (path.a.x === ANCHOR.x || path.a.y === H)) drawn[this.lineWidth] = path; real.stroke.call(this); };
+    const points = ({ a, b, c }) => Array.from({ length: 401 }, (_, i) => { const t = i / 400, u = 1 - t; return { x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y }; });
+    const cross = (p, q) => {
+      // Only segments whose boxes overlap can meet.
+      for (let i = 1; i < p.length; i++) for (let j = 1; j < q.length; j++) {
+        if (Math.max(p[i - 1].x, p[i].x) < Math.min(q[j - 1].x, q[j].x) || Math.min(p[i - 1].x, p[i].x) > Math.max(q[j - 1].x, q[j].x)) continue;
+        if (intersect(p[i - 1], p[i], q[j - 1], q[j])) return true;
+      }
+      return false;
+    };
+    const out = { tried: 0, crossed: 0, wrong: 0, curveOnly: 0 };
+    for (let n = 0; n < 1500; n++) {
+      const mine = n % 2 === 0;
+      reset(); state = 'play'; score = 130; elapsed = roll(100, 112); spawnIn = 1e9;
+      held = mine; kite.y = roll(90, 470); kite.vy = mine ? -100 : 100;
+      const r = { x: roll(-40, 230), base: roll(100, 420), vy: 0, vx: 0, amp: 40, w: 2, t: Math.PI / 2, cut: false };
+      rivals.push(r); step();
+      const found = r.cut || state === 'over';
+      const straight = !!intersect(ANCHOR, kite, anchorOf(r), r);
+      r.cut = false; state = 'play'; score = 130; hit = null; frozen = 0; note = null;
+      drawn = {}; draw();
+      if (!drawn[5] || !drawn[4]) continue;
+      const seen = cross(points(drawn[5]), points(drawn[4]));
+      out.tried++; out.crossed += seen; out.wrong += seen !== found; out.curveOnly += found !== straight;
+    }
+    Object.assign(ctx, { moveTo: real.move, quadraticCurveTo: real.curve, stroke: real.stroke });
+    reset(); held = false;
+    return out;
+  });
+  assert(matched.tried > 1400 && matched.crossed > 100 && matched.curveOnly > 20, `enough to judge: ${JSON.stringify(matched)}`);
+  assert(matched.wrong <= 1, `cuts happen where the drawn strings cross: ${JSON.stringify(matched)}`);
+  console.log('drawn strings against cut checks', JSON.stringify(matched));
+
+  // Every kite leans and streams its tail with each gust, and the arrows grow bolder.
+  const follow = () => page.evaluate(() => {
+    const real = { rotate: ctx.rotate, line: ctx.lineTo };
+    const look = (n, t) => {
+      reset(); score = n; elapsed = t; clock = 0;
+      let turn; const tail = [];
+      ctx.rotate = function (a) { turn = a; real.rotate.call(this, a); };
+      ctx.lineTo = function (x, y) { tail.push(x); real.line.call(this, x, y); };
+      drawKite({ x: 100, y: 300 }, '#fff', 0, 0);
+      Object.assign(ctx, { rotate: real.rotate, lineTo: real.line });
+      drawWind();
+      return { turn, reach: Math.min(...tail.slice(0, 8)), bold: n > 50 ? +ctx.strokeStyle.match(/([\d.]+)\)$/)[1] * ctx.lineWidth : 0 };
+    };
+    const out = { calm: look(50, GUST_SECONDS / 2), lull: look(130, GUST_SECONDS), half: look(130, GUST_SECONDS * 0.3), full: look(130, GUST_SECONDS / 2) };
+    reset();
+    return out;
+  });
+  const moving = await follow();
+  assert(moving.full.turn < moving.half.turn && moving.half.turn < moving.lull.turn && moving.calm.turn === 0, `leans with the gust: ${JSON.stringify(moving)}`);
+  assert(moving.full.reach < moving.half.reach && moving.half.reach < moving.lull.reach - 3, 'tail streams with the gust');
+  assert(moving.full.bold > moving.half.bold && moving.half.bold > moving.lull.bold, 'arrows strengthen with the gust');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const quiet = await follow();
+  assert(quiet.full.turn === 0 && quiet.full.reach === quiet.lull.reach && quiet.full.bold > quiet.lull.bold, `reduced motion: kites hold still, arrows still show strength: ${JSON.stringify(quiet)}`);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // A windy sky shows it; with reduced motion the sign stays in place.
   const sign = () => page.evaluate(() => {
