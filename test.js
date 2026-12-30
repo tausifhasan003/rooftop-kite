@@ -605,7 +605,8 @@ const assert = require('assert');
     out.inside = { bright, deadly, early, emberAlpha, sparks: sparkly(part(drawSparks, 0.25, 1)) };
     out.embers = painted(part(drawEmbers, 0.9, 1));
     out.smoke = [0.5, 1.4].map(age => painted(part(drawSmoke, age, 1)).n);
-    out.flash = [light(at(0.01)), light(at(0.2))];
+    // The flash is a soft glow: full in the middle, faint by the edge. No solid disc.
+    out.flash = [[0, 0], [0, R - 6], [0, -(R - 6)]].map(([dx, dy]) => at(0.001)[((Y + dy) * W + X + dx) * 4 + 3]);
     const used = new Set(), stroke = ctx.stroke, fill = ctx.fill;
     ctx.stroke = function () { used.add(ctx.strokeStyle); stroke.apply(this, arguments); };
     ctx.fill = function () { used.add(ctx.fillStyle); fill.apply(this, arguments); };
@@ -613,7 +614,7 @@ const assert = require('assert');
     ctx.stroke = stroke; ctx.fill = fill;
     out.meaning = [...used].filter(c => c === '#ffd23f' || c === '#4fc3f7');
     out.colours = SPARKS.filter(c => used.has(c)).length;
-    out.glow = [[0.1, 0, 10], [0.6, 0, 10], [0.9, 0, 10], [0.1, 150, 10], [0.1, 0, -140]].map(([age, dx, dy]) => { blast = { x: X, y: Y, age, turn: 0 }; return paint(drawGlow)[((ROOF + dy) * W + X + dx) * 4 + 3]; });
+    out.glow = [[0.05, 0, 10], [0.25, 0, 10], [0.31, 0, 10], [0.05, 150, 10], [0.05, 0, -140]].map(([age, dx, dy]) => { blast = { x: X, y: Y, age, turn: 0 }; return paint(drawGlow)[((ROOF + dy) * W + X + dx) * 4 + 3]; });
     // It outlasts the danger by a moment, once per firecracker, and a restart clears it.
     reset(); state = 'play'; cracker = { x: X, y: Y, age: CRACK_WARN + 0.01 };
     let shown = 0; for (let i = 0; i < 300; i++) { animateBlast(1 / 100); if (blast) shown++; }
@@ -640,12 +641,12 @@ const assert = require('assert');
   assert(look.filling.every((v, i) => !i || v > look.filling[i - 1] + 0.1) && look.filling[0] < 0.2 && look.filling[3] > 0.9, `the ring fills up: ${shows}`);
   assert(look.rocket[0].bottom > 480 && look.rocket[1].top < look.rocket[0].top - 60 && look.trail[0] > 100 && !look.trail[1], `a rocket climbs from the rooftops and its smoke fades: ${shows}`);
   assert(look.inside.bright > CRACK_REACH - 8, `the sparks fill the ring: ${shows}`);
-  assert(look.flash[0] > 200 && look.flash[1] < look.flash[0] * 0.75, `one quick flash: ${shows}`);
+  assert(look.flash[0] > 240 && look.flash.slice(1).every(a => a > 5 && a < 90), `a soft flash, brightest in the middle: ${shows}`);
   const { bright, deadly, early, emberAlpha, sparks } = look.inside;
   assert(bright <= CRACK_REACH + 1.5 && deadly <= CRACK_REACH + 1.5 && !early && emberAlpha > 0 && emberAlpha <= 140, `nothing that looks dangerous leaves the ring: ${shows}`);
   assert(sparks > 1200 && look.smoke[0] > 2500 && look.smoke[1] > 6000 && look.embers.bottom > 300 + CRACK_REACH + 15, `full strength: thick sparks and smoke, embers falling: ${shows}`);
   assert(!look.meaning.length && look.colours >= 4, `coloured sparks, none in my kite's yellow or blue: ${shows}`);
-  assert(look.glow[0] > 140 && look.glow[1] > 30 && !look.glow[2] && look.glow[3] > 40 && !look.glow[4], `the rooftops light up wide and bright, briefly, without lighting the sky: ${shows}`);
+  assert(look.glow[0] > 60 && look.glow[0] < 100 && look.glow[1] > 5 && !look.glow[2] && look.glow[3] > 15 && look.glow[3] < look.glow[0] && !look.glow[4], `the rooftops below light up gently and are dark again within 0.3 s: ${shows}`);
   assert(look.lasts > 1.6 && look.lasts < 2 && look.cleared[0] && !look.cleared[1], `sparks and smoke last a moment: ${shows}`);
   assert(Math.abs(look.held - 0.2) < 0.001 && look.kept > 0.6, `held through the pause: ${shows}`);
   // Never over the danger: every effect is painted before any string or kite.
