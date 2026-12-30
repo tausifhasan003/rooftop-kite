@@ -1409,7 +1409,7 @@ GLOW.width = 460; GLOW.height = 230;
 function drawGlow() { // the rooftops all around light up for a moment
   if (!blast || calm.matches || blast.age >= 0.3) return;
   ctx.save();
-  ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 1 - blast.age / 0.3;
+  ctx.globalAlpha = 1 - blast.age / 0.3;
   ctx.drawImage(GLOW, blast.x - 230, ROOF - 115);
   ctx.restore();
 }
