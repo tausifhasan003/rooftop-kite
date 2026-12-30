@@ -82,20 +82,29 @@ let air = 0; // like clock, but for clouds, birds and washing, which never pause
 const NOTED_CUTS = 3, NOTE_SECONDS = 1;
 let note = null; // where, and seconds left
 
+// Goals: reach one of these as your best and my kite wears a new tail from then on. The best
+// score is all that is saved, so one from before there were tails counts too. [best, name]
+const REWARDS = [[10, 'Twin tail'], [25, 'Bead tail'], [50, 'Flag tail'], [100, 'Grand tail']];
+const tailFor = score => REWARDS.filter(([at]) => score >= at).length; // 0: the plain one
+const UNLOCK_SECONDS = 2.2;
+let unlocked = null; // the celebration: { name, left }
+
 // Best score, kept on this device. Storage can be missing or throw; the game plays on without it.
 const BEST_KEY = 'rooftop-kite-best';
 let best = 0, beaten = false; // beaten: this run has passed the old best
 try { best = Math.max(0, parseInt(localStorage.getItem(BEST_KEY), 10) || 0); } catch {}
 function keepBest() {
   if (score <= best) return;
+  const had = tailFor(best);
   best = score; beaten = true;
+  if (tailFor(best) > had) unlocked = { name: REWARDS[tailFor(best) - 1][1], left: UNLOCK_SECONDS };
   try { localStorage.setItem(BEST_KEY, best); } catch {}
 }
 
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = [];
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; unlocked = null;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
   settle(); // upright again at once
@@ -350,21 +359,54 @@ function trace(points, color, width) {
   ctx.restore();
 }
 
-function drawKite(k, color, angle, phase) {
+// The swaying tail. Every style is all in the kite's colour, which still says who can cut.
+function drawTail(spine, color, style) {
+  const strand = points => {
+    ctx.beginPath(); ctx.moveTo(0, 18);
+    for (const [x, y] of points) ctx.lineTo(x, y);
+    outlined(color, 1.5);
+  };
+  const solid = (width, path) => {
+    ctx.beginPath(); path();
+    ctx.fillStyle = color; ctx.strokeStyle = INK; ctx.lineWidth = width; ctx.stroke(); ctx.fill();
+  };
+  const bow = ([x, y]) => {
+    ctx.fillStyle = color; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+    ctx.strokeRect(x - 4, y - 1.5, 8, 3); ctx.fillRect(x - 4, y - 1.5, 8, 3);
+  };
+  const aside = (way, points = spine) => points.map(([x, y], i) => [x + way * (i + 1), y]); // a ribbon splayed out
+  if (style === 1) { // twin ribbons
+    for (const way of [-1, 1]) { const ribbon = aside(way); strand(ribbon); bow(ribbon[7]); }
+    return;
+  }
+  if (style === 4) { // three ribbons, a diamond at the end of the middle one
+    for (const way of [-1.3, 1.3]) { const ribbon = aside(way, spine.slice(0, 6)); strand(ribbon); bow(ribbon[5]); }
+  }
+  strand(spine);
+  if (!style) { bow(spine[3]); bow(spine[7]); }
+  if (style === 2) for (const i of [1, 3, 5, 7]) solid(2.5, () => ctx.arc(...spine[i], 3.4, 0, Math.PI * 2)); // beads
+  if (style === 3) [1, 3, 5, 7].forEach((i, n) => solid(2.5, () => { // pennants, left and right
+    const [x, y] = spine[i], way = n % 2 ? -1 : 1;
+    ctx.moveTo(x, y - 4.5); ctx.lineTo(x + way * 10, y - 1); ctx.lineTo(x, y + 3); ctx.closePath();
+  }));
+  if (style === 4) solid(2.5, () => {
+    const [x, y] = spine[7];
+    ctx.moveTo(x, y - 7); ctx.lineTo(x + 5, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 5, y); ctx.closePath();
+  });
+}
+
+function drawKite(k, color, angle, phase, style = 0) {
   const lean = calm.matches ? 0 : wind() * byStorm(LEAN), turned = angle + 0.25 * lean; // a gust tips it over
   ctx.save();
   ctx.translate(k.x, k.y); ctx.rotate(turned);
 
-  // Swaying tail with two bows. In a gust it thrashes harder and streams out downwind.
+  // In a gust the tail thrashes harder and streams out downwind.
   const tail = [1, 2, 3, 4, 5, 6, 7, 8].map(i => {
     const sway = Math.sin(clock * 8 + phase - i * 0.8) * i * 0.9 * (1 + 0.8 * Math.abs(lean)), pull = 3 * i * lean;
     return [sway + pull * Math.cos(turned), 18 + i * 5.5 * (1 - 0.2 * Math.abs(lean)) - pull * Math.sin(turned)];
   });
-  ctx.beginPath(); ctx.moveTo(0, 18);
-  for (const [x, y] of tail) ctx.lineTo(x, y);
-  outlined(color, 1.5);
-  ctx.fillStyle = color; ctx.strokeStyle = INK; ctx.lineWidth = 2;
-  for (const [x, y] of [tail[3], tail[7]]) { ctx.strokeRect(x - 4, y - 1.5, 8, 3); ctx.fillRect(x - 4, y - 1.5, 8, 3); }
+  drawTail(tail, color, style);
+  ctx.fillStyle = color;
 
   ctx.beginPath();
   ctx.moveTo(0, -18); ctx.lineTo(14, 0); ctx.lineTo(0, 18); ctx.lineTo(-14, 0);
@@ -1006,6 +1048,41 @@ function drawWarning() {
 
 const visibility = r => Math.max(0, Math.min(1, (W + 14 - r.x) / 24, (r.x + 180) / 60));
 
+// The run ends when my kite's middle passes ROOF. A dashed line at that height fades in as it nears.
+const LINE_FROM = 130, LINE_FULL = 50; // px above it
+function crashNear() {
+  if (state === 'ready' || (state === 'over' && hit)) return 0;
+  return smooth((LINE_FROM - (ROOF - kite.y)) / (LINE_FROM - LINE_FULL));
+}
+function drawCrashLine() {
+  const alpha = crashNear();
+  if (!alpha) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const dash = Math.max(12, 10 * cssPx);
+  ctx.setLineDash([dash, 0.7 * dash]);
+  ctx.beginPath(); ctx.moveTo(view.left, ROOF); ctx.lineTo(view.right, ROOF);
+  outlined('#ff5a4f', Math.max(3, 3 * cssPx));
+  ctx.restore();
+}
+
+// A new tail: its name under the roof line, out of the kites' way, and one ring round my kite.
+function drawUnlock() {
+  if (!unlocked || state !== 'play') return;
+  const age = UNLOCK_SECONDS - unlocked.left;
+  ctx.save();
+  if (!calm.matches) {
+    if (age < 0.7) {
+      ctx.globalAlpha = 1 - age / 0.7;
+      ctx.beginPath(); ctx.arc(kite.x, kite.y + 25, 20 + 50 * age, 0, Math.PI * 2);
+      outlined(rising() ? '#ffd23f' : '#4fc3f7', 3);
+    }
+    ctx.globalAlpha = Math.max(0, Math.min(1, age / 0.15, unlocked.left / 0.4));
+  }
+  text(`New tail: ${unlocked.name}!`, 540, 20);
+  ctx.restore();
+}
+
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1023,6 +1100,7 @@ function draw() {
   const cutLoose = state === 'over' && hit && !frozen;
   drawRoof(); drawFlyer(); // before every string, so only the fists hide any
   drawWarning();
+  drawCrashLine(); // under every string and kite
 
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1, calm.matches ? 0 : undefined);
@@ -1053,7 +1131,7 @@ function draw() {
   drawGrip(mine);
   const angle = cutLoose ? me.angle
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
-  drawKite(me, blink ? '#ffffff' : mine, angle, 0);
+  drawKite(me, blink ? '#ffffff' : mine, angle, 0, tailFor(best));
 
   let noteBox = null;
   if (note && state === 'play' && best < NEWCOMER_BEST) {
@@ -1078,6 +1156,7 @@ function draw() {
     const boxes = [{ left: W / 2 - 50, right: W / 2 + 50, top: view.top, bottom: 94 },
                    { left: view.right - 56 * cssPx, right: view.right, top: view.top, bottom: view.top + 56 * cssPx }];
     if (noteBox) boxes.push(noteBox);
+    if (crashNear()) boxes.push({ left: view.left, right: view.right, top: ROOF - 5, bottom: ROOF + 5 });
     drawTag(up, lines, boxes);
   }
   text(score, 45, 36);
@@ -1102,7 +1181,10 @@ function draw() {
     if (hit) text(kite.vy > 0 ? 'You were falling, rival was rising'
                               : "You weren't rising, rival was rising", y + 32, 17);
     if (!frozen) text('Tap or press Space to restart', y + 62, 15);
+    const next = REWARDS.find(([at]) => best < at);
+    text(next ? `Next reward at ${next[0]}` : 'All tails unlocked', y + 88, 16);
   }
+  drawUnlock();
   ctx.restore();
 }
 
@@ -1214,6 +1296,7 @@ function frame(now) {
   listen();
   animateFlyer(dt);
   if (note && (note.left -= dt) <= 0) note = null;
+  if (unlocked && (unlocked.left -= dt) <= 0) unlocked = null;
   if (state === 'play') {
     for (const tip of TIPS) {
       if (tip.left !== null) tip.left -= dt;
