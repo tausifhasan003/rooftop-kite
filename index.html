@@ -121,7 +121,7 @@ function keepBest() {
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; unlocked = null;
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; snapped = null; unlocked = null;
   cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
   cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll(); blast = lit = null;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
@@ -228,19 +228,41 @@ function crossing(r) {
 // more, so it can't cut or be cut.
 const DROP_SECONDS = 1, TRAIL_MAX = 130, GUST_LEAN = 70; // px a full gust carries a falling end
 let dropped = []; // the pieces still tied to their reels, falling
-function breakString(r, p) { // called at the cut, from the very curve that was drawn
-  const a = anchorOf(r), c = bend(a, r, sagOf(r.vy)), curve = along(a, r, sagOf(r.vy), 100);
+let snapped = null; // and my own, once I am out
+// A string from its reel to where it was crossed: the curve as drawn, up to that point.
+function cutAt(a, b, p) {
+  const c = bend(a, b, sagOf(b.vy)), curve = along(a, b, sagOf(b.vy), 100);
   const gap = q => Math.hypot(q.x - p.x, q.y - p.y);
   const at = curve.reduce((best, q, i) => gap(q) < gap(curve[best]) ? i : best, 0);
-  // Each fall is rolled from the looks' own dice. In a gust it always swings downwind.
+  return { a, c: { x: a.x + (c.x - a.x) * at / 100, y: a.y + (c.y - a.y) * at / 100 }, end: curve[at], at, curve };
+}
+function fallRoll() { // each fall is rolled from the looks' own dice. In a gust it always swings downwind.
   const lean = wind() * byStorm(LEAN), side = Math.sign(lean) || (flair(0, 1) < 0.5 ? -1 : 1);
-  const look = { side, lean, swing: flair(12, 60), depth: flair(50, 110), whip: flair(10, 30), rate: flair(11, 17), drop: flair(220, 400) };
-  dropped.push({ a, c: { x: a.x + (c.x - a.x) * at / 100, y: a.y + (c.y - a.y) * at / 100 }, end: curve[at],
-                 color: r.vy < 0 ? '#ff5a4f' : '#c9d0da', alpha: visibility(r), ...look, age: 0 });
+  return { side, lean, swing: flair(12, 60), depth: flair(50, 110), whip: flair(10, 30), rate: flair(11, 17), drop: flair(220, 400) };
+}
+// My string once I am out: cut where it was crossed, or slack after my kite onto the roofs.
+function snapMine() { // side 1: it sags towards the ground, so it always reads as slack
+  if (hit) { const { a, c, end } = cutAt(ANCHOR, kite, hit); return { a, c, end, ...fallRoll(), side: 1, age: 0 }; }
+  return { a: ANCHOR, c: bend(ANCHOR, kite, sagOf(kite.vy)), end: { x: kite.x, y: kite.y }, to: kite, ...fallRoll(), side: 1, depth: flair(45, 70), lean: 0, swing: 0, drop: 0, age: 0 };
+}
+function breakString(r, p) { // called at the cut, from the very curve that was drawn
+  const { a, c, end, at, curve } = cutAt(anchorOf(r), r, p);
+  dropped.push({ a, c, end, color: r.vy < 0 ? '#ff5a4f' : '#c9d0da', alpha: visibility(r), ...fallRoll(), age: 0 });
   // The other piece, from the kite down to the break, as offsets from the kite.
   r.tied = Array.from({ length: 11 }, (_, i) => {
     const q = curve[Math.round(100 - (100 - at) * i / 10)];
     return { x: q.x - r.x, y: q.y - r.y };
+  });
+}
+// A burnt kite: flames on it, and smoke trailing above as it drops.
+function drawBurning({ x, y }, spin) {
+  if (!calm.matches) for (let i = 1; i <= 7; i++) circle(x + Math.sin(i * 2.1 + spin) * i * 2.5, y - 8 - i * 15, 4 + i * 1.6, `rgba(150, 150, 165, ${0.5 * (1 - i / 8)})`);
+  [[-9, 3], [9, 0], [0, -12], [-2, 13]].forEach(([dx, dy], i) => {
+    const tall = 11 + (calm.matches ? 4 : 8 * Math.abs(Math.sin(spin * 1.3 + i * 1.7))), fx = x + dx, fy = y + dy;
+    blob(i % 2 ? '#fff3c0' : '#ff6b1a', () => {
+      ctx.moveTo(fx - 5, fy); ctx.quadraticCurveTo(fx - 4, fy - tall * 0.6, fx, fy - tall);
+      ctx.quadraticCurveTo(fx + 4, fy - tall * 0.6, fx + 5, fy); ctx.quadraticCurveTo(fx, fy + 6, fx - 5, fy);
+    });
   });
 }
 function ageStrings(dt) {
@@ -252,7 +274,8 @@ function ageStrings(dt) {
 // reduced motion it stays where it was and only fades.
 function fallingPiece(d) {
   const s = calm.matches ? 0 : d.age, { a, c, end } = d;
-  const e = { x: end.x + (d.side * d.swing + d.lean * GUST_LEAN) * s, y: end.y + d.drop * s * s };
+  const from = d.to || end; // a kite still tied on takes its end of the string with it
+  const e = { x: from.x + (d.side * d.swing + d.lean * GUST_LEAN) * s, y: from.y + d.drop * s * s };
   const slack = Math.min(1, 2 * s), whip = d.side * d.whip * (1 - s) * Math.min(1, 6 * s);
   const len = Math.hypot(e.x - a.x, e.y - a.y) || 1, nx = (a.y - e.y) / len, ny = (e.x - a.x) / len;
   const belly = d.side * d.depth * slack;
@@ -355,6 +378,8 @@ function falling(k) {
 function afterDeath(dt) {
   stepCracker(dt); // one in the air finishes
   ageStrings(dt);
+  if (!snapped) snapped = snapMine(); // the game has paused on it: now mine lets go
+  snapped.age += dt;
   for (const r of rivals) if (r.cut) { r.x -= r.vx * dt; tumble(r, dt); }
   if (kite.y > H + 40) return;
   if (hit) { kite.x -= 70 * dt; tumble(kite, dt); }
@@ -1398,12 +1423,20 @@ function draw() {
   const blink = up && held && kite.y <= TOP && warning >= 0 && atTop < CEILING_GRACE
     && (calm.matches || Math.floor(warning / 0.07) % 2 === 0);
   const me = cutLoose ? falling(kite) : kite;
-  if (cutLoose) { string(ANCHOR, hit, 4, mine, 3); loose(me); }
-  else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
+  const burnt = state === 'over' && !!hit && !!hit.burst;
+  if (state === 'over' && !frozen && snapped) {
+    if (snapped.age < DROP_SECONDS) {
+      ctx.globalAlpha = Math.min(1, (DROP_SECONDS - snapped.age) / 0.65);
+      trace(fallingPiece(snapped), mine, 3);
+      ctx.globalAlpha = 1;
+    }
+  } else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
+  if (cutLoose) loose(me);
   drawGrip(mine);
   const angle = cutLoose ? me.angle
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
-  drawKite(me, blink ? '#ffffff' : mine, angle, 0, tailFor(best));
+  drawKite(me, burnt ? '#6b4330' : blink ? '#ffffff' : mine, angle, 0, tailFor(best));
+  if (burnt) drawBurning(me, kite.spin || 0);
 
   let noteBox = null;
   if (note && state === 'play' && best < NEWCOMER_BEST) {
@@ -1447,7 +1480,8 @@ function draw() {
     }
   }
   if (state === 'over') {
-    if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }
+    const left = 1 - (snapped ? snapped.age : 0) / 0.8; // the ring marking the spot fades once play resumes
+    if (hit && left > 0) { ctx.globalAlpha = left; ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); ctx.globalAlpha = 1; }
     // After a cut, keep the words below the kites, or up top if the crossing is down there.
     const y = !hit ? 280 : hit.y > 455 ? 130 : 510; // clear of the flyer too
     text(!hit ? 'Hit the rooftops!' : hit.burst ? 'Firecracker!' : 'String cut!', y, 34);

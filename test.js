@@ -662,6 +662,65 @@ const assert = require('assert');
   const hushed = await looks();
   assert(hushed.still && hushed.calmLight < 160 && !hushed.calmGlow && !hushed.rockets, `reduced motion: a still burst, no flash, glow or rocket: ${JSON.stringify(hushed)}`);
   assert(hushed.filling[3] > 0.9 && hushed.filling[0] < 0.2, 'the ring still fills');
+  // Out of the game, my string goes slack and falls, a different way each time, and the ring fades.
+  await night.emulateMedia({ reducedMotion: 'no-preference' });
+  const deaths = () => night.evaluate(() => {
+    frame = () => {};
+    const out = {};
+    const die = kind => {
+      reset(); state = 'play'; kite.y = kind === 'crash' ? ROOF + 1 : 260; kite.vy = 60;
+      state = 'over';
+      if (kind === 'cut') hit = along(ANCHOR, kite, sagOf(kite.vy), 10)[6];
+      if (kind === 'burst') hit = { x: kite.x, y: kite.y, burst: true };
+      frozen = kind === 'crash' ? 0 : 0.5;
+    };
+    const run = seconds => { for (let t = 0; t < seconds - 0.001; t += 0.05) { if (frozen) frozen = Math.max(0, frozen - 0.05); else afterDeath(0.05); } };
+    const look = () => { // my string (the only one 3 wide): how far it bows from straight; the ring; flames
+      const real = { string, trace, drawKite, drawBurning }, arc = ctx.arc, seen = { bow: null, ring: 0, flames: 0, kite: null, end: null };
+      const bow = points => {
+        const a = points[0], b = points.at(-1), len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        seen.bow = Math.max(...points.map(p => Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / len));
+        seen.end = [b.x, b.y];
+      };
+      string = (a, b, sag, color, width, b2) => { if (width === 3) bow(along(a, b, sag, 20)); real.string(a, b, sag, color, width, b2); };
+      trace = (points, color, width) => { if (width === 3) bow(points); real.trace(points, color, width); };
+      drawKite = (k, color, ...rest) => { if (k !== null && Math.abs(k.x - KITE_X) < 200) seen.kite = color; real.drawKite(k, color, ...rest); };
+      drawBurning = (...a) => { seen.flames++; real.drawBurning(...a); };
+      ctx.arc = function (x, y, r, ...rest) { if (r === 12 && hit && x === hit.x && y === hit.y) seen.ring = +ctx.globalAlpha.toFixed(2); arc.call(this, x, y, r, ...rest); };
+      draw();
+      ({ string, trace, drawKite, drawBurning } = real); ctx.arc = arc;
+      return seen;
+    };
+    for (const kind of ['cut', 'burst', 'crash']) {
+      die(kind);
+      const paused = look(); run(0.65); const early = look(); run(0.3); const falling = look(); run(1.2); const gone = look();
+      const shapes = [0, 1, 2, 3, 4, 5].map(() => { die(kind); run(kind === 'crash' ? 0.6 : 1.1); return look().bow; });
+      out[kind] = { paused, early, falling, gone, shapes };
+    }
+    reset(); out.cleared = look().bow;
+    return out;
+  });
+  const died = await deaths(), told2 = JSON.stringify(died, (k, v) => ['paused', 'early', 'gone'].includes(k) ? undefined : v);
+  for (const kind of ['cut', 'burst', 'crash']) {
+    const { paused, falling, gone, shapes } = died[kind];
+    assert(paused.bow < 10, `${kind}: taut while the game pauses on it: ${told2}`);
+    assert(falling.bow > 25, `${kind}: then the string goes slack: ${told2}`);
+    assert(gone.bow === null && !gone.ring, `${kind}: and it is gone, ring and all: ${told2}`);
+    assert(Math.max(...shapes) - Math.min(...shapes) > 2, `${kind}: a different fall each time: ${told2}`);
+  }
+  for (const kind of ['cut', 'burst']) {
+    const { paused, early, falling } = died[kind];
+    assert(paused.ring === 1 && early.ring < 1 && early.ring > falling.ring, `${kind}: the ring fades away: ${told2}`);
+    assert(falling.end[1] > paused.end[1] + 30, `${kind}: the loose end falls: ${told2}`);
+  }
+  assert(died.burst.paused.flames && died.burst.falling.flames && !died.cut.falling.flames && !died.crash.falling.flames, `only a firecracker sets it alight: ${told2}`);
+  assert(died.burst.falling.kite !== '#4fc3f7' && died.cut.falling.kite === '#4fc3f7', `the burnt kite is charred: ${told2}`);
+  assert(died.cleared < 10, 'a restart has its string back');
+  await night.emulateMedia({ reducedMotion: 'reduce' });
+  const hung = await deaths();
+  for (const kind of ['cut', 'burst', 'crash']) {
+    assert(hung[kind].falling.bow < 10 && hung[kind].gone.bow === null && !hung[kind].gone.ring, `reduced motion: nothing swings, string and ring just fade: ${JSON.stringify(hung[kind])}`);
+  }
   await night.close();
 
   // While someone's best is under 10, words beside the kite say what its colour means.
