@@ -55,6 +55,12 @@ let storm = 0;                       // 0 calm, 1 in full from 50, 2 from 100
 let windTime, streakRun;             // seconds of wind, and how far the streaks have blown
 const byStorm = ([one, two]) => storm <= 1 ? storm * one : one + (storm - 1) * (two - one);
 const wayOf = n => n % 2 ? 1 : -1;   // the first gust goes left, then they take turns
+// Beyond 100: rivals come closer together and a little faster, in notches. Three each at 150, 200
+// and 300, then one every 50 up to 1600, where gaps are 70% and speed 135% of what they were. A
+// perfect player can still get through that; not much further.
+const TOP_SCORE = 1600, NOTCH_GAP = 0.02, NOTCH_SPEED = 0.01;
+const notches = () => 3 * [150, 200, 300].filter(at => score >= at).length +
+  Math.max(0, Math.floor((Math.min(score, TOP_SCORE) - 300) / 50));
 // The wind now: -1 is a full gust to the left, 1 to the right.
 function wind() {
   if (!storm || windTime < 0) return 0;
@@ -139,6 +145,7 @@ function makeRival() {
   const r = { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
               amp, w: 1.5 + Math.random() * 1.5,
               t: Math.random() * 6, cut: false };
+  r.vx *= 1 + NOTCH_SPEED * notches();
   // No extra dice roll below 50, so the same games play out there.
   if (storm) r.vx *= 1 + byStorm(SPEED_SPREAD) * (Math.random() * 2 - 1);
   return r;
@@ -250,7 +257,7 @@ function step() {
   if (kite.y > ROOF) { state = 'over'; return; }
 
   spawnIn -= DT;
-  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed); }
+  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed) * (1 - NOTCH_GAP * notches()); }
 
   if (cuts >= goldAt) { rivals.push(makeGold()); goldAt += goldGap(); say('Golden kite! Worth 5', 2); }
 

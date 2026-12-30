@@ -1012,11 +1012,46 @@ const assert = require('assert');
     return stuck;
   }), [], 'whole games through the ramp and cap have a way through');
 
+  // Beyond 100: shorter gaps and quicker rivals in small notches, up to 1600 and no further.
+  const beyond = await page.evaluate(() => {
+    const dice = Math.random;
+    const at = n => { // one spawn at this score, on fixed dice
+      let rolls = 0; Math.random = () => (rolls++, 0.5);
+      reset(); state = 'play'; score = n; storm = 2; windTime = 0; elapsed = 130; spawnIn = 0; step();
+      return [notches(), spawnIn, rivals[0].vx, rolls];
+    };
+    const scores = [0, 99, 100, 149, 150, 153, 199, 200, 299, 300, 349, 350, 1599, 1600, 5000];
+    const made = scores.map(at); Math.random = dice;
+    const plain = made[2];
+    reset(); const restarted = notches();
+    return { restarted, rows: made.map(([k, gap, vx, rolls]) => [k, +(gap / plain[1]).toFixed(3), +(vx / plain[2]).toFixed(3), rolls - plain[3]]) };
+  });
+  const notch = k => [k, +(1 - 0.02 * k).toFixed(3), +(1 + 0.01 * k).toFixed(3), 0];
+  assert.deepStrictEqual(beyond.rows, [0, 0, 0, 0, 3, 3, 3, 6, 6, 9, 9, 10, 34, 35, 35].map(notch), 'gaps and speed step up at 150, 200, 300 and every 50, and stop at 1600');
+  assert.strictEqual(beyond.restarted, 0, 'restart begins again');
+  // At the hardest there is, a way through remains: with ordinary luck, and with every gap the
+  // shortest and every rival at its fastest or slowest.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stuck = [], make = makeRival, one = step;
+    for (const worst of [false, true]) {
+      if (worst) {
+        makeRival = () => { const r = make(); r.vx = 90 * speedFactor(elapsed) * (1 + 0.01 * notches()) * (Math.random() < 0.5 ? 0.7 : 1.3); return r; };
+        step = () => { one(); spawnIn = Math.min(spawnIn, GAP_MIN * gapFactor(elapsed) * (1 - 0.02 * notches())); };
+      }
+      for (let n = 1; n <= (worst ? 8 : 16); n++) {
+        reset(); reseed(n * 104729); state = 'play'; score = 1600; storm = 2; windTime = n % 12; elapsed = 130;
+        if (!survives(60)) stuck.push({ worst, n });
+      }
+    }
+    makeRival = make; step = one;
+    return stuck;
+  }), [], 'the top difficulty can still be survived');
+
   // The golden kite, at every time it appears and in the strongest wind: never a trap, always catchable.
   const golden = await page.evaluate(() => {
     const stuck = [], missed = [];
     let tried = 0;
-    for (const [time, level, at] of [[0, 0, 5], [20, 0, 17], [RAMP_END, 0, 29], [RAMP_END, 2, 41]]) {
+    for (const [time, level, at] of [[0, 0, 5], [20, 0, 17], [RAMP_END, 0, 29], [RAMP_END, 2, 41], [RAMP_END, 2, 1600]]) {
       for (let n = 0; n < 6; n++) for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
         reset(); reseed(n + 1); state = 'play'; elapsed = time; spawnIn = 1e9; storm = level; score = level ? 150 : at; windTime = n;
         cuts = at; goldAt = at; step(); goldAt = 1e9;
