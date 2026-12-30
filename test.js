@@ -401,14 +401,19 @@ const assert = require('assert');
     let used = 0;
     const said = () => { const list = [], fill = ctx.fillText; ctx.fillText = function (s) { list.push(String(s)); fill.apply(this, arguments); }; draw(); ctx.fillText = fill; return list; };
     const fresh = () => { reset(); state = 'play'; spawnIn = 1e9; held = false; kite.y = 300; kite.vy = -100; };
-    // Appears after the 5th cut, then every 12th, without a roll of the game's dice.
-    fresh();
-    const came = [];
+    // Appears after the 5th cut, then 8 to 16 cuts later each time, without a roll of the game's dice.
     Math.random = () => { used++; return dice(); };
-    for (let n = 0; n <= 42; n++) {
-      cuts = n; kite.y = 300; kite.vy = -100; step();
-      if (rivals.some(r => r.gold)) came.push(n);
-      rivals = [];
+    const gaps = [], firsts = [], bases = [];
+    for (let game = 0; game < 40; game++) {
+      reset(); Math.random = () => { used++; return dice(); }; used = 0;
+      state = 'play'; spawnIn = 1e9; held = false;
+      let last = null;
+      for (let n = 0; n <= 200; n++) {
+        cuts = n; kite.y = 300; kite.vy = -100; step();
+        const gold = rivals.find(r => r.gold);
+        if (gold) { if (last === null) firsts.push(n); else gaps.push(n - last); last = n; bases.push(gold.base); }
+        rivals = [];
+      }
     }
     Math.random = dice;
     fresh(); cuts = 4; step(); const early = rivals.length;
@@ -430,6 +435,7 @@ const assert = require('assert');
     meet(true, true, false); const news = said().filter(s => /Golden|\+5/.test(s)); const after = [frozen, state];
     state = 'over'; const quiet = said().filter(s => /Golden|^\+5/.test(s));
     reset(); const cleared = [shout, cuts, goldAt];
+
     // Its string warns like any other.
     const strings = [false, true].map(rising => {
       fresh(); const colours = [], cord = string;
@@ -444,11 +450,12 @@ const assert = require('assert');
     // It darts and hovers, always onward, and stays within the sky.
     fresh(); cuts = 5; step(); goldAt = 1e9; const r = rivals[0], speeds = [], heights = [];
     for (let i = 0; i < 600 && rivals.length; i++) { const x = r.x; kite.y = 300; kite.vy = 0; const keep = r.x; step(); speeds.push((keep - r.x) / DT); heights.push(r.y); r.cut = false; state = 'play'; hit = null; }
-    return { came, used, early, one, arrival, escaped, outcomes, news, after, quiet, cleared, strings, size,
+    return { firsts: [...new Set(firsts)], gaps: [...new Set(gaps)].sort((a, b) => a - b), bases: [...new Set(bases)].sort(), used, early, one, arrival, escaped, outcomes, news, after, quiet, cleared, strings, size,
              speeds: [Math.min(...speeds), Math.max(...speeds)], heights: [Math.min(...heights), Math.max(...heights)] };
   });
   const goldSeen = JSON.stringify(rules);
-  assert.deepStrictEqual([rules.came, rules.used, rules.early, rules.one], [[5, 17, 29, 41], 0, 0, 1], `after 5 cuts, then every 12, apart from the game's dice: ${goldSeen}`);
+  assert.deepStrictEqual([rules.firsts, rules.gaps, rules.used, rules.early, rules.one], [[5], [8, 9, 10, 11, 12, 13, 14, 15, 16], 0, 0, 1], `after 5 cuts, then a fresh 8 to 16, apart from the game's dice: ${goldSeen}`);
+  assert.deepStrictEqual(rules.bases, [180, 250, 340], 'at three heights in turn');
   assert.deepStrictEqual(rules.arrival, ['Golden kite! Worth 5'], 'announced as it arrives');
   assert.deepStrictEqual(rules.escaped, [0, 0, 'play', true], 'no penalty if it gets away');
   assert.deepStrictEqual(rules.outcomes, [['play', 5, 1, false], ['play', 1, 1, false], ['over', 0, 0, true]], `the same cutting rule, worth five: ${goldSeen}`);
@@ -686,11 +693,11 @@ const assert = require('assert');
   await page.evaluate(() => {
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-    window.reseed = n => { seed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds });
+    window.reseed = n => { seed = n; goldSeed = n; };
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds } = s); state = 'play'; frozen = 0;
+      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed } = s); state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
       let paths = [snap()];
@@ -1316,7 +1323,7 @@ const assert = require('assert');
       // The same seeded game, played by the same rule of thumb.
       let seed = 4242; const random = Math.random;
       Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-      reset(); state = 'play'; const log = [];
+      goldSeed = 4242; reset(); state = 'play'; const log = [];
       for (let i = 0; i < 60 * 120; i++) {
         held = kite.y > 300; step();
         if (state === 'over') { log.push(i); state = 'play'; hit = null; }

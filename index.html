@@ -105,7 +105,7 @@ function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; unlocked = null;
-  cuts = golds = 0; goldAt = GOLD_FIRST; shout = null;
+  cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
   settle(); // upright again at once
@@ -113,13 +113,15 @@ function reset() {
 
 // The golden kite: worth more, comes after a few cuts and then now and then. It bobs widely and
 // darts, then hovers. The same rule cuts it, and it takes none of the dice other rivals use.
-const GOLD_FIRST = 5, GOLD_EVERY = 12, GOLD_POINTS = 5; // counted in cuts, not points
+const GOLD_FIRST = 5, GOLD_GAP = [8, 16], GOLD_POINTS = 5; // counted in cuts, not points
 const GOLD_SURGE = 0.5, GOLD_DART = 2.4; // how much its speed swells, and how often
-let cuts, golds, goldAt; // rivals cut this run, golden ones among them, when the next one comes
+let cuts, golds, goldAt, goldsCame; // rivals cut this run, golden ones among them, the next one, how many so far
+let goldSeed = 1 + Math.floor(Math.random() * 2147483646); // its own dice for the gap, fresh each time
+const goldGap = () => GOLD_GAP[0] + (goldSeed = goldSeed * 16807 % 2147483647) % (GOLD_GAP[1] - GOLD_GAP[0] + 1);
 let shout;               // what is being said about it: { words, total, left, at }
 const say = (words, total, at) => { shout = { words, total, left: total, at }; };
 function makeGold() {
-  const base = [250, 180, 340][(goldAt - GOLD_FIRST) / GOLD_EVERY % 3];
+  const base = [250, 180, 340][goldsCame++ % 3];
   return { x: W + 30, base, y: base, vy: 0, vx: 70 * speedFactor(elapsed), amp: 80, w: 2.2, t: 0, cut: false, gold: true };
 }
 
@@ -242,7 +244,7 @@ function step() {
   spawnIn -= DT;
   if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed); }
 
-  if (cuts >= goldAt) { rivals.push(makeGold()); goldAt += GOLD_EVERY; say('Golden kite! Worth 5', 2); }
+  if (cuts >= goldAt) { rivals.push(makeGold()); goldAt += goldGap(); say('Golden kite! Worth 5', 2); }
 
   const drift = wind() * byStorm(DRIFT);
   for (const r of rivals) {
