@@ -746,7 +746,7 @@ const assert = require('assert');
     return out;
   });
   // Each game differs: the gap, the height and the side the rocket comes from. The burst stays dodgeable.
-  const rolls = await night.evaluate(() => {
+  const picks = await night.evaluate(() => {
     const game = () => {
       reset(); state = 'play'; score = 20; spawnIn = 1e9;
       const list = [];
@@ -764,10 +764,10 @@ const assert = require('assert');
                   starts: [paint(-100), paint(100)], lands: [lands(-100), lands(100)] };
     reset(); return out;
   });
-  const rolled = JSON.stringify(rolls);
-  assert(rolls.gaps > 20 && rolls.heights > 20, `the gap and height differ from game to game: ${rolled}`);
-  assert(rolls.froms.filter(f => f < -40).length > 20 && rolls.froms.filter(f => f > 40).length > 20 && new Set(rolls.froms).size > 40 && !rolls.moved, `the rocket comes from either side, and the burst does not move: ${rolled}`);
-  assert(rolls.starts[0] < 120 && rolls.starts[1] > 240 && rolls.lands.every(x => Math.abs(x - 180) < 6), `it flies across to the ring: ${rolled}`);
+  const picked = JSON.stringify(picks);
+  assert(picks.gaps > 20 && picks.heights > 20, `the gap and height differ from game to game: ${picked}`);
+  assert(picks.froms.filter(f => f < -40).length > 20 && picks.froms.filter(f => f > 40).length > 20 && new Set(picks.froms).size > 40 && !picks.moved, `the rocket comes from either side, and the burst does not move: ${picked}`);
+  assert(picks.starts[0] < 120 && picks.starts[1] > 240 && picks.lands.every(x => Math.abs(x - 180) < 6), `it flies across to the ring: ${picked}`);
   const fire = await burning(), fired = JSON.stringify(fire);
   assert(fire.size[0] > fire.size[1] && fire.size[1] > fire.size[2] && fire.size[2] > fire.size[3] && fire.size[3] > 0 && !fire.size[4], `it shrinks away: ${fired}`);
   assert(fire.black[0] > 30 && fire.black[0] > 3 * fire.black[1], `black from the burning edge first: ${fired}`);
