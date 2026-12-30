@@ -511,6 +511,84 @@ const assert = require('assert');
   assert.deepStrictEqual(plain, [0, 0], 'reduced motion: the words only, holding still');
   await gilt.close();
 
+  // Firecrackers: when they come, what they catch, and what they say.
+  const night = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  night.on('pageerror', e => errors.push(e.message));
+  await night.goto('file://' + __dirname + '/index.html');
+  const crack = await night.evaluate(() => {
+    frame = () => {};
+    const dice = Math.random; let used = 0;
+    const said = () => { const list = [], fill = ctx.fillText; ctx.fillText = function (s) { list.push(String(s)); fill.apply(this, arguments); }; draw(); ctx.fillText = fill; return list; };
+    const fresh = n => { reset(); state = 'play'; spawnIn = 1e9; score = n; held = false; kite.y = 300; kite.vy = 0; };
+    // Twenty minutes at each score, the kite kept above every ring: the quiet between them.
+    const quiet = n => {
+      crackSeed = 7; fresh(n); used = 0; Math.random = () => (used++, dice());
+      const list = []; let calmFor = 0, was = false;
+      for (let i = 0; i < 120 * 1200 && state === 'play'; i++) {
+        kite.y = 100; kite.vy = 0; step();
+        if (cracker && !was) { list.push(calmFor); calmFor = 0; }
+        if (!cracker) calmFor += DT;
+        was = !!cracker;
+      }
+      Math.random = dice;
+      const mean = list.reduce((a, b) => a + b, 0) / list.length;
+      return list.length ? { mean: Math.round(mean), least: Math.min(...list), most: Math.max(...list), state, used } : { none: true, state };
+    };
+    const often = [19, 20, 50, 80, 500].map(quiet);
+    // Held at the height of the ring, it catches me 1.2 s after it shows, not sooner.
+    const sit = (y, offset = 0) => {
+      fresh(20); cracker = { x: kite.x, y, age: 0 };
+      let t = 0; while (state === 'play' && cracker && t < 3) { kite.y = y + offset; kite.vy = 0; step(); t += DT; }
+      return [state, +t.toFixed(2)];
+    };
+    const reach = CRACK_R + 18; // to the kite's middle, from a ring above or below it
+    const caught = sit(300), clear = [sit(300, -reach - 3)[0], sit(300, reach + 3)[0]], graze = [sit(300, -reach + 3)[0], sit(300, reach - 3)[0]];
+    const words = (sit(300), said()), ending = [hit.burst, frozen > 0];
+    // Out of it in time by holding, or by letting go.
+    const dodge = hold => {
+      fresh(20); cracker = { x: kite.x, y: 300, age: 0 };
+      for (let i = 0; i < 120 * 1.7 && state === 'play'; i++) { held = hold && i < 180; if (!hold && i > 60) { kite.y = 420; kite.vy = 0; } step(); }
+      return [state, cracker];
+    };
+    const dodged = [dodge(true), dodge(false)];
+    // Aimed near my kite but never high up, and where the wind will have carried it by then.
+    const heights = [];
+    for (let n = 0; n < 500; n++) { fresh(20); kite.y = 70 + n % 430; launch(); heights.push(cracker.y); }
+    let drift = 0;
+    for (let n = 0; n < 24; n++) {
+      fresh(150); storm = 2; windTime = n / 2; kite.y = 100; launch(); const at = cracker.x;
+      while (cracker.age < CRACK_WARN) { kite.y = 100; kite.vy = 0; step(); }
+      drift = Math.max(drift, Math.abs(kite.x - at));
+    }
+    reset(); const cleared = [cracker, fuse];
+    return { often, caught, clear, graze, words: words.filter(s => /Firecracker|ring|String|rival|roof/.test(s)), ending, dodged,
+             lowest: Math.max(...heights), highest: Math.min(...heights), drift, cleared };
+  });
+  const crackTold = JSON.stringify(crack);
+  const [none, at20, at50, at80, at500] = crack.often;
+  assert.deepStrictEqual(none, { none: true, state: 'play' }, 'none before 20');
+  for (const [name, o, mean] of [['20', at20, 20], ['50', at50, 14], ['80', at80, 7], ['500', at500, 7]]) {
+    assert(Math.abs(o.mean - mean) <= 1 && o.least > 0.65 * mean && o.most < 1.35 * mean && o.state === 'play' && !o.used, `at ${name}, about every ${mean} s, one at a time: ${crackTold}`);
+  }
+  assert.deepStrictEqual([crack.caught, crack.clear, crack.graze], [['over', 1.21], ['play', 'play'], ['over', 'over']], `deadly after 1.2 s, only where the ring is: ${crackTold}`);
+  assert.deepStrictEqual([crack.words, crack.ending], [['Firecracker!', 'Get out of the ring before it bursts'], [true, true]], `says why: ${crackTold}`);
+  assert.deepStrictEqual(crack.dodged, [['play', null], ['play', null]], 'rise or fall out of it');
+  assert(crack.highest - 66 > 150 && crack.lowest + 66 < 500, `the top of the sky is never touched: ${crackTold}`);
+  assert(crack.drift < 6 && !crack.cleared[0] && !crack.cleared[1], `aimed for the wind, cleared on restart: ${crackTold}`);
+  const show = () => night.evaluate(() => {
+    reset(); state = 'play'; let rockets = 0, sparks = 0, rings = 0;
+    const r = drawRocket, s = drawSparks, dash = ctx.setLineDash;
+    drawRocket = (...a) => { rockets++; r(...a); }; drawSparks = (...a) => { sparks++; s(...a); };
+    ctx.setLineDash = function (d) { if (d.length) rings++; dash.call(this, d); };
+    for (const age of [0.3, 1.0, CRACK_WARN + 0.1]) { cracker = { x: 200, y: 300, age }; drawCracker(); }
+    drawRocket = r; drawSparks = s; ctx.setLineDash = dash; reset();
+    return [rings, rockets, sparks];
+  });
+  assert.deepStrictEqual(await show(), [2, 2, 1], 'ring, rocket, then sparks');
+  await night.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepStrictEqual(await show(), [2, 0, 0], 'reduced motion: the ring and its countdown only');
+  await night.close();
+
   // While someone's best is under 10, words beside the kite say what its colour means.
   const words = await browser.newPage({ viewport: { width: 390, height: 844 } });
   words.on('pageerror', e => errors.push(e.message));
@@ -726,11 +804,12 @@ const assert = require('assert');
   await page.evaluate(() => {
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-    window.reseed = n => { seed = n; goldSeed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed });
+    window.reseed = n => { seed = n; goldSeed = n; crackSeed = n; };
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed, cracker: cracker && { ...cracker }, fuse, fuseDue, crackSeed });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed } = s); state = 'play'; frozen = 0;
+      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed, fuse, fuseDue, crackSeed } = s);
+      cracker = s.cracker && { ...s.cracker }; state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
       let paths = [snap()];
@@ -759,6 +838,11 @@ const assert = require('assert');
     rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, cut: false });
     return survives(2);
   }), false, 'search detects a hopeless position');
+  assert.strictEqual(await page.evaluate(() => { // a burst a moment away, too near to leave
+    reset(); reseed(1); state = 'play'; spawnIn = 1e9; kite.y = 300; kite.vy = 0;
+    cracker = { x: kite.x, y: 300, age: CRACK_WARN - 0.1 };
+    return survives(2);
+  }), false, 'search sees firecrackers');
 
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [];
@@ -1046,6 +1130,30 @@ const assert = require('assert');
     makeRival = make; step = one;
     return stuck;
   }), [], 'the top difficulty can still be survived');
+
+  // A firecracker, the wind and the fastest rival together: always a way through, wherever each is.
+  const trio = await page.evaluate(() => {
+    const stuck = []; let tried = 0;
+    for (const [n, level] of [[20, 0], [50, 1], [150, 2], [1600, 2]]) for (const cy of CRACK_Y.concat(300)) {
+      for (const later of [-60, 0, 60, 120, 200, 280]) for (const y of [90, 200, 300, 400, 480]) {
+        reset(); reseed(++tried); state = 'play'; score = n; storm = level; windTime = tried % 24 / 2; elapsed = 130; spawnIn = 1e9;
+        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * (1 + 0.01 * notches()) * (level ? 1.3 : 1); r.x += later; rivals.push(r);
+        kite.x = homeX(); kite.y = y; kite.vy = [-220, 0, 220][tried % 3];
+        cracker = { x: KITE_X + wind(windTime + CRACK_WARN) * byStorm(REACH), y: cy, age: 0 };
+        if (!survives(5)) stuck.push({ n, cy, later, y, vy: kite.vy });
+      }
+    }
+    return { tried, stuck: stuck.slice(0, 5) };
+  });
+  assert.deepStrictEqual(trio, { tried: 360, stuck: [] }, 'firecracker, wind and rival together can always be survived');
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stuck = [];
+    for (const n of [20, 80]) for (let g = 1; g <= 8; g++) {
+      reset(); reseed(g * 104729); state = 'play'; score = n; storm = n >= 50 ? 1 : 0; elapsed = 130;
+      if (!survives(60)) stuck.push({ n, g });
+    }
+    return stuck;
+  }), [], 'a minute with firecrackers can be survived');
 
   // The golden kite, at every time it appears and in the strongest wind: never a trap, always catchable.
   const golden = await page.evaluate(() => {
@@ -1385,6 +1493,8 @@ const assert = require('assert');
       read('roof', () => { state = 'over'; kite.y = 520; });
       read('roof line and no reward yet', () => { state = 'over'; hit = null; best = 3; kite.y = 520; });
       read('all tails', () => { state = 'over'; hit = { x: 100, y: 600 }; best = 120; });
+      read('firecracker', () => { state = 'play'; best = 30; score = 30; cracker = { x: 180, y: 230, age: 0.5 }; });
+      read('caught by one', () => { state = 'over'; best = 30; score = 30; hit = { x: 200, y: 380, burst: true }; cracker = null; });
       read('golden news', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1, at: { x: 40, y: 130 } }; });
       read('new tail', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'tail', name: 'Grand tail', left: 1 }; });
       read('new outfit', () => { state = 'play'; best = 200; score = 200; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; });
@@ -1393,7 +1503,7 @@ const assert = require('assert');
       // The same seeded game, played by the same rule of thumb.
       let seed = 4242; const random = Math.random;
       Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-      goldSeed = 4242; reset(); state = 'play'; const log = [];
+      goldSeed = crackSeed = 4242; reset(); state = 'play'; const log = [];
       for (let i = 0; i < 60 * 120; i++) {
         held = kite.y > 300; step();
         if (state === 'over') { log.push(i); state = 'play'; hit = null; }

@@ -61,10 +61,10 @@ const wayOf = n => n % 2 ? 1 : -1;   // the first gust goes left, then they take
 const TOP_SCORE = 1600, NOTCH_GAP = 0.02, NOTCH_SPEED = 0.01;
 const notches = () => 3 * [150, 200, 300].filter(at => score >= at).length +
   Math.max(0, Math.floor((Math.min(score, TOP_SCORE) - 300) / 50));
-// The wind now: -1 is a full gust to the left, 1 to the right.
-function wind() {
-  if (!storm || windTime < 0) return 0;
-  const n = Math.floor(windTime / GUST_SECONDS), into = windTime % GUST_SECONDS;
+// The wind now, or at another time: -1 is a full gust to the left, 1 to the right.
+function wind(time = windTime) {
+  if (!storm || time < 0) return 0;
+  const n = Math.floor(time / GUST_SECONDS), into = time % GUST_SECONDS;
   const edge = Math.min(1, into / RISE_SECONDS, (GUST_SECONDS - into) / RISE_SECONDS);
   return wayOf(n) * edge * edge * (3 - 2 * edge);
 }
@@ -120,6 +120,7 @@ function reset() {
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; unlocked = null;
   cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
+  cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll();
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
   settle(); // upright again at once
@@ -137,6 +138,38 @@ const say = (words, total, at) => { shout = { words, total, left: total, at }; }
 function makeGold() {
   const base = [250, 180, 340][goldsCame++ % 3];
   return { x: W + 30, base, y: base, vy: 0, vx: 70 * speedFactor(elapsed), amp: 80, w: 2.2, t: 0, cut: false, gold: true };
+}
+
+// Firecrackers: from 20 points one now and then shoots up from a rooftop and bursts, with its
+// ring shown 1.2 s ahead. No ring reaches the top of the sky, where holding cuts any rival, so
+// none can force my kite into one. They roll their own dice, so rivals spawn as before.
+const CRACK_FROM = 20, CRACK_FULL = 80, CRACK_EVERY = [20, 7]; // seconds between them at 20, and from 80
+const CRACK_WARN = 1.2, CRACK_BANG = 0.35, CRACK_R = 48;
+const CRACK_Y = [225, 390]; // where a burst may be centred
+let cracker, fuse, fuseDue; // the one in the air: { x, y, age }, and how near the next one is
+let crackSeed = 1 + Math.floor(Math.random() * 2147483646);
+const crackRoll = () => (crackSeed = crackSeed * 16807 % 2147483647) / 2147483647;
+const crackEvery = () => {
+  const far = Math.max(0, Math.min(1, (score - CRACK_FROM) / (CRACK_FULL - CRACK_FROM)));
+  return CRACK_EVERY[0] + far * (CRACK_EVERY[1] - CRACK_EVERY[0]);
+};
+function launch() { // near my kite's height, and where the wind will have carried it by then
+  const y = Math.max(CRACK_Y[0], Math.min(CRACK_Y[1], kite.y + 100 * crackRoll() - 50));
+  cracker = { x: KITE_X + wind(windTime + CRACK_WARN) * byStorm(REACH), y, age: 0 };
+}
+function stepCracker(dt) {
+  if (cracker) { if ((cracker.age += dt) >= CRACK_WARN + CRACK_BANG) cracker = null; return; }
+  if (score < CRACK_FROM || state !== 'play') return;
+  if ((fuse += dt / crackEvery()) < fuseDue) return;
+  launch(); fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll();
+}
+// Whether a circle touches my kite's paper: a diamond 28 wide and 36 tall, tipped as it flies.
+function scorches({ x, y }, radius) {
+  const a = clamp1(kite.vy / MAX_V) * 0.45, dx = x - kite.x, dy = y - kite.y;
+  const u = Math.abs(dx * Math.cos(a) + dy * Math.sin(a)), v = Math.abs(dy * Math.cos(a) - dx * Math.sin(a));
+  if (u / 14 + v / 18 <= 1) return true;
+  const t = Math.max(0, Math.min(1, (v * 18 - (u - 14) * 14) / (14 * 14 + 18 * 18))); // along its nearest edge
+  return Math.hypot(u - 14 + 14 * t, v - 18 * t) < radius;
 }
 
 function makeRival() {
@@ -256,6 +289,11 @@ function step() {
   kite.x = homeX();
   if (kite.y > ROOF) { state = 'over'; return; }
 
+  stepCracker(DT);
+  if (cracker && cracker.age >= CRACK_WARN && scorches(cracker, CRACK_R)) {
+    state = 'over'; hit = { x: kite.x, y: kite.y, burst: true }; frozen = 0.5; return;
+  }
+
   spawnIn -= DT;
   if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed) * (1 - NOTCH_GAP * notches()); }
 
@@ -311,6 +349,7 @@ function falling(k) {
 
 // What still moves once the run is over. Cosmetic only.
 function afterDeath(dt) {
+  stepCracker(dt); // one in the air finishes
   ageStrings(dt);
   for (const r of rivals) if (r.cut) { r.x -= r.vx * dt; tumble(r, dt); }
   if (kite.y > H + 40) return;
@@ -1157,6 +1196,41 @@ function drawGoldNews() {
   ctx.restore();
 }
 
+// A firecracker: first the ring it will fill, with the time left running round it, then the bang.
+function drawRocket(x, y, age) {
+  const u = age / CRACK_WARN, at = ROOF + (y - ROOF) * (1 - (1 - u) ** 2); // up from the rooftops, slowing
+  line(x, at + 22, x, at + 6, '#ffd9a0');
+  blob('#e0523f', () => ctx.ellipse(x, at, 3, 7, 0, 0, Math.PI * 2));
+}
+function drawSparks(x, y, bang) { // a jagged flash, orange round a pale heart
+  const out = 0.6 + 0.4 * Math.min(1, bang / 0.15);
+  for (const [share, color] of [[1, '#ff8c2e'], [0.55, '#fff3c0']]) {
+    ctx.beginPath();
+    for (let i = 0; i < 20; i++) {
+      const a = i * Math.PI / 10, far = CRACK_R * out * share * (i % 2 ? 0.55 : 1);
+      ctx.lineTo(x + far * Math.cos(a), y + far * Math.sin(a));
+    }
+    ctx.closePath(); ctx.fillStyle = color; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+}
+function drawCracker() {
+  if (!cracker) return;
+  const { x, y, age } = cracker, bang = age - CRACK_WARN;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(x, y, CRACK_R, 0, Math.PI * 2);
+  ctx.fillStyle = bang < 0 ? 'rgba(255, 110, 30, 0.22)' : 'rgba(255, 120, 30, 0.6)'; ctx.fill();
+  if (bang < 0) ctx.setLineDash([9, 6]);
+  outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx));
+  ctx.setLineDash([]);
+  if (bang < 0) {
+    ctx.beginPath(); ctx.arc(x, y, CRACK_R - 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * age / CRACK_WARN);
+    outlined('#ffffff', 3);
+    text('Firecracker!', y - CRACK_R - 9, 15, '#fff', x);
+    if (!calm.matches) drawRocket(x, y, age);
+  } else if (!calm.matches) drawSparks(x, y, bang);
+  ctx.restore();
+}
+
 // The run ends when my kite's middle passes ROOF. A dashed line at that height fades in as it nears.
 const LINE_FROM = 130, LINE_FULL = 50; // px above it
 function crashNear() {
@@ -1211,6 +1285,7 @@ function draw() {
   drawRoof(); drawFlyer(); // before every string, so only the fists hide any
   drawWarning();
   drawCrashLine(); // under every string and kite
+  drawCracker();
 
   const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1, calm.matches ? 0 : undefined);
@@ -1289,9 +1364,10 @@ function draw() {
     if (hit) { ctx.beginPath(); ctx.arc(hit.x, hit.y, 12, 0, 7); outlined('#fff', 3); }
     // After a cut, keep the words below the kites, or up top if the crossing is down there.
     const y = !hit ? 280 : hit.y > 455 ? 130 : 510; // clear of the flyer too
-    text(hit ? 'String cut!' : 'Hit the rooftops!', y, 34);
-    if (hit) text(kite.vy > 0 ? 'You were falling, rival was rising'
-                              : "You weren't rising, rival was rising", y + 32, 17);
+    text(!hit ? 'Hit the rooftops!' : hit.burst ? 'Firecracker!' : 'String cut!', y, 34);
+    if (hit) text(hit.burst ? 'Get out of the ring before it bursts'
+                  : kite.vy > 0 ? 'You were falling, rival was rising'
+                                : "You weren't rising, rival was rising", y + 32, 17);
     if (!frozen) text('Tap or press Space to restart', y + 62, 15);
     const next = REWARDS.find(([at]) => best < at);
     if (next) text(`Next reward at ${next[0]}`, y + 88, 16); // nothing once all are won
