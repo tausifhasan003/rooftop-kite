@@ -124,6 +124,7 @@ function reset() {
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; snapped = null; soot = []; unlocked = null;
   cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
   cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll(); blast = lit = null;
+  lesson = null; taught = {}; lessonSpot = 0;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
   settle(); // upright again at once
@@ -1234,6 +1235,91 @@ function drawTag(up, lines, boxes) {
   }
 }
 
+// A newcomer's first lessons, large, beside the kite: hold to cut, stay yellow, blue is danger.
+// The game runs slower while there is something new to read; each step of it is the same as ever.
+const SLOW = 0.3, LESSON_SIZE = 24, HOLD_AT_LEAST = 1, BLUE_SECONDS = 1.6;
+const LESSONS = {
+  hold: [['HOLD to go', '#fff'], ['up and CUT', '#ffd23f']],
+  red: [['Red rising:', '#ff8a80'], ['stay yellow!', '#ffd23f']],
+  blue: [['Blue =', '#4fc3f7'], ['DANGER', '#4fc3f7']],
+};
+let lesson, taught, lessonSpot; // on show: { kind, age, held }; which this game has had
+const nearMe = r => !r.cut && r.x > KITE_X - 90 && r.x < KITE_X + 110;
+function coach(dt) {
+  if (state !== 'play' || best >= NEWCOMER_BEST) { lesson = null; return; }
+  if (lesson) {
+    lesson.age += dt; lesson.held = lesson.held || held;
+    if (lesson.kind === 'hold' && !(lesson.held && lesson.age >= HOLD_AT_LEAST)) return;
+    if (lesson.kind === 'blue' && lesson.age < BLUE_SECONDS) return;
+  }
+  const close = rivals.filter(nearMe), red = close.some(r => r.vy < 0);
+  const show = kind => { if (lesson?.kind !== kind) { lesson = { kind, age: 0, held: false }; taught[kind] = true; } };
+  if (!taught.hold) { if (close.length) show('hold'); }
+  else if (red) show(!held && !taught.blue ? 'blue' : 'red'); // the first let-go near a red rival
+  else lesson = null;
+}
+const pace = () => lesson && lesson.kind !== 'red' ? SLOW : 1;
+function drawFinger(x, y) { // a hand pressing, with a ripple where it lands
+  const down = calm.matches ? 0 : 3 * Math.max(0, Math.sin(air * 7));
+  ctx.save(); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x, y - 12, 8 + down, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)'; ctx.lineWidth = 2; ctx.stroke();
+  const part = (x1, y1, x2, y2, wide) => {
+    ctx.beginPath(); ctx.moveTo(x1, y1 + down); ctx.lineTo(x2, y2 + down);
+    ctx.strokeStyle = INK; ctx.lineWidth = wide + 3; ctx.stroke(); ctx.strokeStyle = '#f2c29b'; ctx.lineWidth = wide; ctx.stroke();
+  };
+  part(x, y - 9, x, y + 7, 8); part(x, y + 9, x + 7, y + 9, 15);
+  ctx.restore();
+}
+function drawLesson() {
+  if (!lesson) return;
+  const words = LESSONS[lesson.kind], size = Math.max(LESSON_SIZE, MIN_TEXT * cssPx), row = size * 1.2, hand = lesson.kind === 'hold' ? 40 : 0;
+  ctx.font = `bold ${size}px system-ui, sans-serif`;
+  const w = Math.max(...words.map(([s]) => ctx.measureText(s).width)) + 8, h = words.length * row + hand;
+  const { x, y } = lessonAt(w, h);
+  words.forEach(([s, color], i) => text(s, y - h / 2 + row * i + size * 0.9, size, color, x));
+  if (hand) drawFinger(x, y + h / 2 - 18);
+}
+// Beside my kite, in the first place that covers nothing, else the one that covers least. It is
+// drawn under every string and kite, so even then it hides none of them.
+function lessonAt(w, h) {
+  const lines = busyLines(), boxes = busyBoxes();
+  if (note) boxes.push({ left: note.x - 170, right: note.x + 170, top: note.y - 24, bottom: note.y + 24 });
+  const spots = []; // every side of the kite, nearest first, and last the top corners
+  for (const dx of [0, -(20 + w / 2), 20 + w / 2, -(50 + w / 2), 50 + w / 2]) {
+    for (const dy of [0, -h / 2, h / 2, -h / 2 - 45, -h, h, -h / 2 - 90, -h * 1.5]) spots.push([kite.x + dx, kite.y + dy]);
+  }
+  spots.sort((a, b) => Math.hypot(a[0] - kite.x, a[1] - kite.y) - Math.hypot(b[0] - kite.x, b[1] - kite.y));
+  const beside = spots.length;
+  spots.push([view.left + w / 2 + 6, 100 + h / 2], [view.right - w / 2 - 6, 100 + h / 2]);
+  const place = i => {
+    const x = Math.max(view.left + w / 2 + 4, Math.min(view.right - w / 2 - 4, spots[i][0]));
+    const y = Math.max(96 + h / 2, Math.min(ROOF - 8 - h / 2, spots[i][1]));
+    const box = { left: x - w / 2, right: x + w / 2, top: y - h / 2, bottom: y + h / 2 };
+    const cost = lines.filter(([a, b, pad]) => touches(a, b, box, pad)).length
+      + boxes.filter(o => box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top).length;
+    return { i, x, y, cost };
+  };
+  let found = place(lessonSpot < beside ? lessonSpot : 0); // stay put while that is clear; a far spot is only ever borrowed
+  for (let i = 0; found.cost && i < spots.length; i++) { const other = place(i); if (other.cost < found.cost) found = other; }
+  lessonSpot = found.i;
+  return found;
+}
+// What words must keep clear of: every string and kite, the score and the mute button.
+const tilt = vy => clamp1(vy / MAX_V) * 0.45;
+function busyLines() {
+  const lines = outline(kite, tilt(kite.vy), ANCHOR);
+  for (const r of rivals) {
+    const p = r.cut ? falling(r) : r;
+    lines.push(...outline(p, r.cut ? p.angle : tilt(r.vy), r.cut ? null : anchorOf(r)));
+    if (r.gold) lines.push([p, p, 34]); // its halo and sparkles
+    if (r.cut && r.tied) lines.push(...chain(trail(r, p)));
+  }
+  for (const d of dropped) lines.push(...chain(fallingPiece(d)));
+  return lines;
+}
+const busyBoxes = () => [{ left: W / 2 - 50, right: W / 2 + 50, top: view.top, bottom: 94 },
+                         { left: view.right - 56 * cssPx, right: view.right, top: view.top, bottom: view.top + 56 * cssPx }];
+
 // The wind: faint streaks that flow with it and curl over at the front, longer and quicker the
 // stronger it blows. With reduced motion they hold still and only fade in, out and round.
 const STREAKS = [[30, 135], [210, 180], [120, 245], [300, 300], [60, 360], [240, 410]];
@@ -1500,8 +1586,8 @@ function draw() {
   drawWarning();
   drawCrashLine(); // under every string and kite
   drawCracker();
+  if (state === 'play') drawLesson(); // under every string and kite
 
-  const tilt = vy => clamp1(vy / MAX_V) * 0.45;
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1, calm.matches ? 0 : undefined);
   for (const d of dropped) {
     ctx.globalAlpha = d.alpha * Math.min(1, (DROP_SECONDS - d.age) / 0.65);
@@ -1554,18 +1640,8 @@ function draw() {
     text(words, y, size, '#ffd23f', x);
     noteBox = { left: x - width / 2, right: x + width / 2, top: y - size, bottom: y + size / 3 };
   }
-  if (state === 'play' && best < NEWCOMER_BEST) {
-    const lines = outline(kite, tilt(kite.vy), ANCHOR);
-    for (const r of rivals) {
-      const p = r.cut ? falling(r) : r;
-      lines.push(...outline(p, r.cut ? p.angle : tilt(r.vy), r.cut ? null : anchorOf(r)));
-      if (r.gold) lines.push([p, p, 34]); // its halo and sparkles
-      if (r.cut && r.tied) lines.push(...chain(trail(r, p)));
-    }
-    for (const d of dropped) lines.push(...chain(fallingPiece(d)));
-    // Also clear of the score and the mute button.
-    const boxes = [{ left: W / 2 - 50, right: W / 2 + 50, top: view.top, bottom: 94 },
-                   { left: view.right - 56 * cssPx, right: view.right, top: view.top, bottom: view.top + 56 * cssPx }];
+  if (state === 'play' && best < NEWCOMER_BEST && !lesson) {
+    const lines = busyLines(), boxes = busyBoxes();
     if (noteBox) boxes.push(noteBox);
     if (crashNear()) boxes.push({ left: view.left, right: view.right, top: ROOF - 5, bottom: ROOF + 5 });
     drawTag(up, lines, boxes);
@@ -1573,7 +1649,7 @@ function draw() {
   text(score, 45, 36);
   text(`Best: ${best}`, 68, 15);
   if (beaten) text('New best!', 88, 15, '#ffd23f');
-  if (state === 'play') {
+  if (state === 'play' && !lesson) {
     for (const tip of TIPS) if (tip.left > 0) text(tip.words, tip.y, 18, tip.color);
   }
   if (state === 'ready') {
@@ -1704,7 +1780,8 @@ addEventListener('resize', resize);
 let last = performance.now(), acc = 0;
 function frame(now) {
   const dt = Math.min(Math.max(now - last, 0) / 1000, 0.1);
-  acc += dt;
+  coach(dt);
+  acc += dt * pace();
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
   keepBest();
@@ -1714,7 +1791,7 @@ function frame(now) {
   if (note && (note.left -= dt) <= 0) note = null;
   if (unlocked && (unlocked.left -= dt) <= 0) unlocked = null;
   if (shout && (shout.left -= dt) <= 0) shout = null;
-  if (state === 'play') {
+  if (state === 'play' && !lesson) { // the small lessons wait while a large one is up
     for (const tip of TIPS) {
       if (tip.left !== null) tip.left -= dt;
       else if (rising() === tip.rising) tip.left = TIP_SECONDS;
