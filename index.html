@@ -82,12 +82,17 @@ let air = 0; // like clock, but for clouds, birds and washing, which never pause
 const NOTED_CUTS = 3, NOTE_SECONDS = 1;
 let note = null; // where, and seconds left
 
-// Goals: reach one of these as your best and my kite wears a new tail from then on. The best
-// score is all that is saved, so one from before there were tails counts too. [best, name]
-const REWARDS = [[10, 'Twin tail'], [25, 'Bead tail'], [50, 'Flag tail'], [100, 'Grand tail']];
-const tailFor = score => REWARDS.filter(([at]) => score >= at).length; // 0: the plain one
+// Goals: reach one of these as your best and my kite wears a new tail, or the flyer new clothes,
+// from then on. The best score is all that is saved, so one from before there were rewards
+// counts too. [best, kind, name]
+const REWARDS = [[10, 'tail', 'Twin tail'], [25, 'tail', 'Bead tail'], [50, 'tail', 'Flag tail'], [100, 'tail', 'Grand tail'],
+                 [150, 'outfit', 'Red panjabi'], [200, 'outfit', 'White cap'], [300, 'outfit', 'Festival dress'],
+                 [500, 'tail', 'Star tail']];
+const earned = score => REWARDS.filter(([at]) => score >= at);
+const tailFor = score => earned(score).filter(r => r[1] === 'tail').length; // 0: the plain one
+const outfitFor = score => earned(score).filter(r => r[1] === 'outfit').length; // 0: the first clothes
 const UNLOCK_SECONDS = 2.2;
-let unlocked = null; // the celebration: { name, left }
+let unlocked = null; // the celebration: { kind, name, left }
 
 // Best score, kept on this device. Storage can be missing or throw; the game plays on without it.
 const BEST_KEY = 'rooftop-kite-best';
@@ -95,9 +100,12 @@ let best = 0, beaten = false; // beaten: this run has passed the old best
 try { best = Math.max(0, parseInt(localStorage.getItem(BEST_KEY), 10) || 0); } catch {}
 function keepBest() {
   if (score <= best) return;
-  const had = tailFor(best);
+  const had = earned(best).length;
   best = score; beaten = true;
-  if (tailFor(best) > had) unlocked = { name: REWARDS[tailFor(best) - 1][1], left: UNLOCK_SECONDS };
+  if (earned(best).length > had) { // a golden kite can jump past a mark: the highest one passed
+    const [, kind, name] = earned(best).at(-1);
+    unlocked = { kind, name, left: UNLOCK_SECONDS };
+  }
   try { localStorage.setItem(BEST_KEY, best); } catch {}
 }
 
@@ -399,6 +407,18 @@ function drawTail(spine, color, style) {
   const aside = (way, points = spine) => points.map(([x, y], i) => [x + way * (i + 1), y]); // a ribbon splayed out
   if (style === 1) { // twin ribbons
     for (const way of [-1, 1]) { const ribbon = aside(way); strand(ribbon); bow(ribbon[7]); }
+    return;
+  }
+  const star = ([x, y], size) => solid(2.5, () => {
+    for (let i = 0; i < 10; i++) {
+      const a = i * Math.PI / 5 - Math.PI / 2, d = i % 2 ? 0.45 * size : size;
+      ctx.lineTo(x + d * Math.cos(a), y + d * Math.sin(a));
+    }
+    ctx.closePath();
+  });
+  if (style === 5) { // two short ribbons and a long one, each ending in a star
+    for (const way of [-1.6, 1.6]) { const ribbon = aside(way, spine.slice(0, 5)); strand(ribbon); star(ribbon[4], 4.5); }
+    strand(spine); star(spine[3], 4); star(spine[7], 7);
     return;
   }
   if (style === 4) { // three ribbons, a diamond at the end of the middle one
@@ -795,7 +815,15 @@ function flyerPose() {
     nearLeg: leg(15, -2.5), farLeg: leg(28, 2.5) };
 }
 
-const SKIN = '#b9784f', SHADE = '#96603f', SHIRT = '#f4efe2', LUNGI = '#3f8f7a', SCARF = '#e0523f';
+const SKIN = '#b9784f', SHADE = '#96603f';
+// What the flyer wears, by outfitFor: shirt and lungi, each with its shaded far side, scarf, and
+// what else sets it apart. None of them is my kite's yellow or blue.
+const OUTFITS = [
+  { shirt: '#f4efe2', far: '#cfc8b8', lungi: '#3f8f7a', farLungi: '#2f7262', scarf: '#e0523f' },
+  { shirt: '#c8433a', far: '#9c322c', lungi: '#f4efe2', farLungi: '#cfc8b8', scarf: '#2f7262', hem: true },
+  { shirt: '#f4efe2', far: '#cfc8b8', lungi: '#4a4560', farLungi: '#35314a', scarf: '#e0523f', cap: '#ffffff' },
+  { shirt: '#f4efe2', far: '#cfc8b8', lungi: '#c8433a', farLungi: '#9c322c', scarf: '#c8433a', band: '#e0523f', garland: '#ff8c2e' },
+];
 
 // Round-ended strokes: [colour, width, ...points], inked together so joints have no seams.
 const limb = (...parts) => {
@@ -908,7 +936,7 @@ function drawRoof() {
 const REEL = { x: ANCHOR.x + 18, y: FLOOR - 11 };
 
 function drawFlyer() {
-  const p = flyerPose();
+  const p = flyerPose(), wear = OUTFITS[outfitFor(best)];
   const drawArm = ({ top, hand, elbow }, skin, sleeve) => {
     limb([skin, 4.5, top, elbow, hand], [sleeve, 6.5, top, towards(top, elbow, 0.75)]);
   };
@@ -927,16 +955,21 @@ function drawFlyer() {
   // Scarf tail, behind everything: it swings late.
   const nape = offset(p.shoulder, -5, -2, p.lean), sway = Math.sin(clock * 2.6) * 1.2;
   const mid = { x: nape.x - 6 + p.tail.x * 0.9, y: nape.y + 7 + p.tail.y * 0.5 };
-  limb([SCARF, 4.5, nape, mid, { x: nape.x - 8 + p.tail.x * 1.8 + sway, y: nape.y + 16 + p.tail.y * 1.1 }]);
+  limb([wear.scarf, 4.5, nape, mid, { x: nape.x - 8 + p.tail.x * 1.8 + sway, y: nape.y + 16 + p.tail.y * 1.1 }]);
 
-  drawArm(p.far, SHADE, '#cfc8b8');
-  drawLeg(p.farLeg, SHADE, '#2f7262');
-  drawLeg(p.nearLeg, SKIN, LUNGI);
-  limb([SHIRT, 15, offset(p.shoulder, 0, 5, p.lean), offset(p.hip, 0, -5, p.lean)]);
-  limb([LUNGI, 9, offset(p.hip, -3.5, -1, p.lean), offset(p.hip, 3.5, -1, p.lean)]); // folded lungi
-  limb([SCARF, 4.5, offset(p.shoulder, -6, -1, p.lean), offset(p.shoulder, 1, 1.5, p.lean), offset(p.shoulder, 6.5, -1, p.lean)]);
+  drawArm(p.far, SHADE, wear.far);
+  drawLeg(p.farLeg, SHADE, wear.farLungi);
+  drawLeg(p.nearLeg, SKIN, wear.lungi);
+  limb([wear.shirt, 15, offset(p.shoulder, 0, 5, p.lean), offset(p.hip, 0, -5, p.lean)]);
+  limb([wear.lungi, 9, offset(p.hip, -3.5, -1, p.lean), offset(p.hip, 3.5, -1, p.lean)]); // folded lungi
+  if (wear.hem) limb([wear.shirt, 11, offset(p.hip, 0, -5, p.lean), offset(p.hip, 1, 7, p.lean)]); // a long tunic
+  limb([wear.scarf, 4.5, offset(p.shoulder, -6, -1, p.lean), offset(p.shoulder, 1, 1.5, p.lean), offset(p.shoulder, 6.5, -1, p.lean)]);
+  if (wear.garland) for (const [x, y] of [[-5, 3], [-3, 7.5], [0.5, 10], [4, 7.5], [6, 3]]) {
+    const bead = offset(p.shoulder, x, y, p.lean);
+    blob(wear.garland, () => ctx.arc(bead.x, bead.y, 2.3, 0, Math.PI * 2));
+  }
 
-  if (p.onHead) drawArm(p.near, SKIN, SHIRT);
+  if (p.onHead) drawArm(p.near, SKIN, wear.shirt);
   ctx.save();
   ctx.translate(p.skull.x, p.skull.y); ctx.rotate(p.nod);
   blob(SKIN, () => ctx.arc(12, 2, 2.2, 0, Math.PI * 2)); // nose
@@ -946,6 +979,8 @@ function drawFlyer() {
     ctx.arc(-0.5, -0.5, 13, Math.PI * 0.78, Math.PI * 1.88);
     ctx.quadraticCurveTo(7, -8.5, 1, -5.5); ctx.quadraticCurveTo(-3, -4, -4, 2); ctx.quadraticCurveTo(-6, 6, -9.5, 8);
   });
+  if (wear.band) limb([wear.band, 3, { x: -11.5, y: -5 }, { x: -4, y: -9 }, { x: 4, y: -9.5 }, { x: 10.5, y: -6.5 }]);
+  if (wear.cap) blob(wear.cap, () => { ctx.ellipse(-1, -9.5, 10.5, 7, -0.12, Math.PI, 0); ctx.closePath(); });
   blob(SKIN, () => ctx.arc(-3.5, 2.5, 2.6, 0, Math.PI * 2)); // ear
   ctx.fillStyle = '#d8875f'; ctx.beginPath(); ctx.arc(4, 5, 2.2, 0, Math.PI * 2); ctx.fill(); // cheek
   ctx.strokeStyle = ctx.fillStyle = INK; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
@@ -965,7 +1000,7 @@ function drawFlyer() {
   ctx.lineCap = 'butt';
   ctx.restore();
 
-  if (!p.onHead) drawArm(p.near, SKIN, SHIRT);
+  if (!p.onHead) drawArm(p.near, SKIN, wear.shirt);
 }
 
 // Drawn after my string, so the fingers close over it and hide where it ends.
@@ -1140,13 +1175,14 @@ function drawUnlock() {
   ctx.save();
   if (!calm.matches) {
     if (age < 0.7) {
+      const tail = unlocked.kind === 'tail'; // ring whatever is new: my kite or the flyer
       ctx.globalAlpha = 1 - age / 0.7;
-      ctx.beginPath(); ctx.arc(kite.x, kite.y + 25, 20 + 50 * age, 0, Math.PI * 2);
-      outlined(rising() ? '#ffd23f' : '#4fc3f7', 3);
+      ctx.beginPath(); ctx.arc(tail ? kite.x : ANCHOR.x - 12, tail ? kite.y + 25 : ANCHOR.y, 20 + 50 * age, 0, Math.PI * 2);
+      outlined(tail ? rising() ? '#ffd23f' : '#4fc3f7' : '#ffffff', 3);
     }
     ctx.globalAlpha = Math.max(0, Math.min(1, age / 0.15, unlocked.left / 0.4));
   }
-  text(`New tail: ${unlocked.name}!`, 540, 20);
+  text(`New ${unlocked.kind}: ${unlocked.name}!`, 540, 20);
   ctx.restore();
 }
 
@@ -1251,7 +1287,7 @@ function draw() {
                               : "You weren't rising, rival was rising", y + 32, 17);
     if (!frozen) text('Tap or press Space to restart', y + 62, 15);
     const next = REWARDS.find(([at]) => best < at);
-    text(next ? `Next reward at ${next[0]}` : 'All tails unlocked', y + 88, 16);
+    if (next) text(`Next reward at ${next[0]}`, y + 88, 16); // nothing once all are won
   }
   drawUnlock();
   drawGoldNews();

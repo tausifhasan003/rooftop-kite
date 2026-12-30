@@ -330,7 +330,7 @@ const assert = require('assert');
 
   const tails = await goals.evaluate(() => {
     const colour = c => { ctx.fillStyle = c; return ctx.fillStyle; };
-    const styles = [0, 1, 2, 3, 4].map(style => {
+    const styles = [0, 1, 2, 3, 4, 5].map(style => {
       const used = new Set(), real = {};
       for (const [name, key] of [['fill', 'fillStyle'], ['stroke', 'strokeStyle'], ['fillRect', 'fillStyle'], ['strokeRect', 'strokeStyle']]) {
         real[name] = ctx[name]; ctx[name] = function (...a) { used.add(ctx[key]); return real[name].apply(this, a); };
@@ -343,20 +343,22 @@ const assert = require('assert');
       for (let i = 3; i < data.length; i += 4) if (data[i] > 200) { sum = (sum * 31 + i) % 1000003; low = Math.floor(i / 4 / 320) / 4; }
       return { sum, long: low - 30, extra: [...used].filter(c => c !== colour('#4fc3f7') && c !== colour(INK)) };
     });
-    const earned = [[0, 9], [9, 10], [24, 25], [49, 50], [99, 100], [30, 40], [9, 60], [100, 130]].map(([old, now]) => {
+    const earned = [[0, 9], [9, 10], [24, 25], [49, 50], [99, 100], [30, 40], [9, 60], [100, 130], [149, 150], [148, 153], [199, 203], [296, 301], [497, 502], [150, 190], [500, 900]].map(([old, now]) => {
       reset(); state = 'play'; best = old; score = now; keepBest(); return unlocked && unlocked.name;
     });
-    const over = [0, 9, 10, 25, 50, 99, 100].map(b => { reset(); state = 'over'; best = b; return said().find(s => /reward|unlocked/.test(s)); });
+    const over = [0, 9, 10, 25, 50, 99, 100, 150, 200, 300, 499, 500, 900].map(b => { reset(); state = 'over'; best = b; return said().find(s => /reward|unlocked/.test(s)) || ''; });
     reset(); state = 'play'; best = 9; score = 10; keepBest(); const banner = said().filter(s => /New tail/.test(s));
     state = 'over'; const afterwards = said().filter(s => /New tail/.test(s));
     reset(); const cleared = unlocked;
-    return { tiers: [0, 9, 10, 24, 25, 49, 50, 99, 100, 500].map(tailFor), styles, earned, over, banner, afterwards, cleared };
+    const bests = [0, 9, 10, 24, 25, 49, 50, 99, 100, 149, 150, 199, 200, 299, 300, 499, 500, 900];
+    return { tiers: bests.map(tailFor), outfits: bests.map(outfitFor), styles, earned, over, banner, afterwards, cleared };
   });
-  assert.deepStrictEqual(tails.tiers, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
-  assert(new Set(tails.styles.map(s => s.sum)).size === 5 && tails.styles.every(s => s.long >= tails.styles[0].long && s.long < tails.styles[0].long + 8), `five tails, none much longer: ${JSON.stringify(tails.styles)}`);
+  assert.deepStrictEqual(tails.tiers, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5]);
+  assert.deepStrictEqual(tails.outfits, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 3]);
+  assert(new Set(tails.styles.map(s => s.sum)).size === 6 && tails.styles.every(s => s.long >= tails.styles[0].long && s.long < tails.styles[0].long + 8), `six tails, none much longer: ${JSON.stringify(tails.styles)}`);
   assert(tails.styles.every(s => !s.extra.length), `only the kite's own colour, so yellow and blue mean what they did: ${JSON.stringify(tails.styles)}`);
-  assert.deepStrictEqual(tails.earned, [null, 'Twin tail', 'Bead tail', 'Flag tail', 'Grand tail', null, 'Flag tail', null], 'celebrates each new tail once');
-  assert.deepStrictEqual(tails.over, ['Next reward at 10', 'Next reward at 10', 'Next reward at 25', 'Next reward at 50', 'Next reward at 100', 'Next reward at 100', 'All tails unlocked']);
+  assert.deepStrictEqual(tails.earned, [null, 'Twin tail', 'Bead tail', 'Flag tail', 'Grand tail', null, 'Flag tail', null, 'Red panjabi', 'Red panjabi', 'White cap', 'Festival dress', 'Star tail', null, null], 'celebrates each reward once, even when a golden kite jumps past it');
+  assert.deepStrictEqual(tails.over, ['Next reward at 10', 'Next reward at 10', 'Next reward at 25', 'Next reward at 50', 'Next reward at 100', 'Next reward at 100', 'Next reward at 150', 'Next reward at 200', 'Next reward at 300', 'Next reward at 500', 'Next reward at 500', '', '']);
   assert.deepStrictEqual([tails.banner, tails.afterwards, tails.cleared], [['New tail: Twin tail!'], [], null]);
   const ring = () => goals.evaluate(() => {
     reset(); state = 'play'; best = 9; score = 10; keepBest(); unlocked.left -= 0.3;
@@ -378,6 +380,37 @@ const assert = require('assert');
     reset(); rivals = [makeRival()]; rivals[0].x = 250; const words = said(); drawKite = paint;
     return [worn, words.filter(s => /New tail/.test(s))];
   }), [[[false, 0], [true, 3]], []], 'an old best wears its tail');
+
+  // Outfits: each one looks different, none borrows my kite's yellow or blue, and an old best wears it.
+  const worn = await goals.evaluate(() => {
+    const colour = c => { ctx.fillStyle = c; return ctx.fillStyle; };
+    return [0, 100, 150, 200, 300, 500].map(b => {
+      reset(); best = b; const used = new Set(), real = {};
+      for (const [name, key] of [['fill', 'fillStyle'], ['stroke', 'strokeStyle']]) {
+        real[name] = ctx[name]; ctx[name] = function (...a) { used.add(ctx[key]); return real[name].apply(this, a); };
+      }
+      ctx.setTransform(4, 0, 0, 4, 0, 0); ctx.clearRect(0, 0, 400, 700);
+      ctx.translate(100 - ANCHOR.x, 120 - ANCHOR.y); drawFlyer(); Object.assign(ctx, real);
+      return { look: ctx.getImageData(0, 0, 800, 800).data.reduce((sum, v, i) => (sum * 31 + v * (i % 7 + 1)) % 1000003, 0),
+               kite: [...used].filter(c => c === colour('#ffd23f') || c === colour('#4fc3f7')) };
+    });
+  });
+  assert.strictEqual(worn[0].look, worn[1].look, 'the first outfit lasts to 149');
+  assert.strictEqual(worn[4].look, worn[5].look, 'the last one stays past 500');
+  assert.strictEqual(new Set(worn.map(w => w.look)).size, 4, `four looks: ${JSON.stringify(worn)}`);
+  assert(worn.every(w => !w.kite.length), `no outfit uses the kite's yellow or blue: ${JSON.stringify(worn)}`);
+  // A new outfit rings the flyer, not the kite; reduced motion keeps to the words.
+  const where = () => goals.evaluate(() => {
+    reset(); state = 'play'; best = 149; score = 153; keepBest(); unlocked.left -= 0.3;
+    const at = [], arc = ctx.arc; ctx.arc = function (x, y, ...a) { at.push(Math.hypot(x - ANCHOR.x, y - ANCHOR.y) < 45); arc.call(this, x, y, ...a); };
+    const said = [], fill = ctx.fillText; ctx.fillText = function (s, ...a) { said.push(String(s)); fill.call(this, s, ...a); };
+    drawUnlock(); ctx.arc = arc; ctx.fillText = fill;
+    return [at, said];
+  });
+  assert.deepStrictEqual(await where(), [[true], ['New outfit: Red panjabi!']]);
+  await goals.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepStrictEqual(await where(), [[], ['New outfit: Red panjabi!']]);
+  await goals.emulateMedia({ reducedMotion: 'no-preference' });
 
   // Unlocking in a real run: play carries on, and the words leave by themselves.
   await goals.evaluate(() => localStorage.setItem('rooftop-kite-best', 9));
@@ -1317,8 +1350,10 @@ const assert = require('assert');
       read('roof', () => { state = 'over'; kite.y = 520; });
       read('roof line and no reward yet', () => { state = 'over'; hit = null; best = 3; kite.y = 520; });
       read('all tails', () => { state = 'over'; hit = { x: 100, y: 600 }; best = 120; });
-      read('golden news', () => { state = 'play'; best = 100; score = 100; unlocked = { name: 'Grand tail', left: 1 }; shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1, at: { x: 40, y: 130 } }; });
-      read('new tail', () => { state = 'play'; best = 100; score = 100; unlocked = { name: 'Grand tail', left: 1 }; });
+      read('golden news', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1, at: { x: 40, y: 130 } }; });
+      read('new tail', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'tail', name: 'Grand tail', left: 1 }; });
+      read('new outfit', () => { state = 'play'; best = 200; score = 200; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; });
+      read('everything unlocked', () => { state = 'over'; hit = { x: 100, y: 600 }; best = 620; });
       for (const at of [-1, GUST_SECONDS - 1]) read(`wind warning at ${at}`, () => { state = 'play'; best = 60; score = 60; storm = 1; windTime = at; });
       // The same seeded game, played by the same rule of thumb.
       let seed = 4242; const random = Math.random;
