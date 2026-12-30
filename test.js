@@ -677,7 +677,7 @@ const assert = require('assert');
     };
     const run = seconds => { for (let t = 0; t < seconds - 0.001; t += 0.05) { if (frozen) frozen = Math.max(0, frozen - 0.05); else afterDeath(0.05); } };
     const look = () => { // my string (the only one 3 wide): how far it bows from straight; the ring; flames
-      const real = { string, trace, drawKite, drawBurning }, arc = ctx.arc, seen = { bow: null, ring: 0, flames: 0, kite: null, end: null };
+      const real = { string, trace, drawKite, drawFlame }, arc = ctx.arc, seen = { bow: null, ring: 0, flames: 0, kite: null, end: null };
       const bow = points => {
         const a = points[0], b = points.at(-1), len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
         seen.bow = Math.max(...points.map(p => Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / len));
@@ -686,10 +686,10 @@ const assert = require('assert');
       string = (a, b, sag, color, width, b2) => { if (width === 3) bow(along(a, b, sag, 20)); real.string(a, b, sag, color, width, b2); };
       trace = (points, color, width) => { if (width === 3) bow(points); real.trace(points, color, width); };
       drawKite = (k, color, ...rest) => { if (k !== null && Math.abs(k.x - KITE_X) < 200) seen.kite = color; real.drawKite(k, color, ...rest); };
-      drawBurning = (...a) => { seen.flames++; real.drawBurning(...a); };
+      drawFlame = (...a) => { seen.flames++; real.drawFlame(...a); };
       ctx.arc = function (x, y, r, ...rest) { if (r === 12 && hit && x === hit.x && y === hit.y) seen.ring = +ctx.globalAlpha.toFixed(2); arc.call(this, x, y, r, ...rest); };
       draw();
-      ({ string, trace, drawKite, drawBurning } = real); ctx.arc = arc;
+      ({ string, trace, drawKite, drawFlame } = real); ctx.arc = arc;
       return seen;
     };
     for (const kind of ['cut', 'burst', 'crash']) {
@@ -714,11 +714,48 @@ const assert = require('assert');
     assert(paused.ring === 1 && early.ring < 1 && early.ring > falling.ring, `${kind}: the ring fades away: ${told2}`);
     assert(falling.end[1] > paused.end[1] + 30, `${kind}: the loose end falls: ${told2}`);
   }
-  assert(died.burst.paused.flames && died.burst.falling.flames && !died.cut.falling.flames && !died.crash.falling.flames, `only a firecracker sets it alight: ${told2}`);
-  assert(died.burst.falling.kite !== '#4fc3f7' && died.cut.falling.kite === '#4fc3f7', `the burnt kite is charred: ${told2}`);
+  assert(died.burst.paused.flames === 1 && died.burst.falling.flames === 1 && !died.cut.falling.flames && !died.crash.falling.flames, `only a firecracker sets it alight, with one flame: ${told2}`);
+  assert(died.burst.falling.kite === null && died.cut.falling.kite === '#4fc3f7', `the burnt kite is drawn burnt: ${told2}`);
   assert(died.cleared < 10, 'a restart has its string back');
+  // The burnt kite blackens from one edge, holes, shrinks and is gone in 1.5 s, shedding smoke and embers.
+  const burning = () => night.evaluate(() => {
+    const X = 180, Y = 300;
+    const paint = what => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); what(); return ctx.getImageData(0, 0, W, H).data; };
+    const kite0 = u => paint(() => drawBurnt({ x: X, y: Y }, 0, u));
+    const count = (data, see) => { let n = 0; for (let i = 0; i < data.length; i += 4) if (see(data[i + 3], data[i] + data[i + 1] + data[i + 2], Math.floor(i / 4 / W))) n++; return n; };
+    const out = {};
+    out.size = [0, 0.3, 0.6, 0.85, 1].map(u => count(kite0(u), a => a > 200));
+    const early = kite0(0.25), black = (a, rgb) => a > 200 && rgb < 60;
+    out.black = [count(early, (a, rgb, y) => black(a, rgb) && y > Y), count(early, (a, rgb, y) => black(a, rgb) && y < Y - 4)];
+    const alpha = (data, x, y) => data[(Math.round(y) * W + Math.round(x)) * 4 + 3];
+    out.hole = [0, 0.5].map(u => { const s = calm.matches ? 1 : 1 - 0.35 * u; return alpha(kite0(u), X + 5 * s, Y - 7 * s); });
+    const flame = u => paint(() => drawFlame({ x: X, y: Y }, 0, u));
+    air = 0; const one = flame(0.3); air = 0.11; const two = flame(0.3);
+    out.flickers = one.some((v, i) => v !== two[i]);
+    out.flame = [count(one, a => a > 100), count(flame(1), a => a > 0)];
+    const run = seconds => { for (let t = 0; t < seconds - 0.001; t += 0.05) { if (frozen) frozen = Math.max(0, frozen - 0.05); else afterDeath(0.05); } };
+    const burst = () => { reset(); state = 'play'; kite.y = 260; state = 'over'; hit = { x: kite.x, y: kite.y, burst: true }; frozen = 0.5; };
+    const shed = () => [soot.filter(p => !p.ember).length, soot.filter(p => p.ember).length];
+    burst(); run(0.5); out.paused = shed();
+    run(0.8); out.during = shed(); out.puffs = soot.filter(p => !p.ember).map(p => Math.round(p.x));
+    let drawn = 0; const real = drawBurnt; drawBurnt = (k, a, u) => { if (u < 1) drawn++; real(k, a, u); };
+    run(0.65); draw(); out.nearEnd = drawn; run(0.1); draw(); out.after = drawn - out.nearEnd; drawBurnt = real;
+    run(1.5); out.settled = shed();
+    burst(); run(1.3); out.again = soot.filter(p => !p.ember).map(p => Math.round(p.x));
+    reset(); out.cleared = soot.length;
+    return out;
+  });
+  const fire = await burning(), fired = JSON.stringify(fire);
+  assert(fire.size[0] > fire.size[1] && fire.size[1] > fire.size[2] && fire.size[2] > fire.size[3] && fire.size[3] > 0 && !fire.size[4], `it shrinks away: ${fired}`);
+  assert(fire.black[0] > 30 && fire.black[0] > 3 * fire.black[1], `black from the burning edge first: ${fired}`);
+  assert(fire.hole[0] > 200 && fire.hole[1] < 60, `and holed: ${fired}`);
+  assert(fire.flickers && fire.flame[0] > 80 && !fire.flame[1], `a flickering flame, out when the kite is: ${fired}`);
+  assert(!fire.paused[0] && fire.during[0] > 4 && fire.during[1] > 1 && !fire.settled[0] && !fire.settled[1] && !fire.cleared, `smoke and embers while it burns: ${fired}`);
+  assert(fire.nearEnd === 1 && !fire.after, `burnt out 1.5 s after it starts to fall: ${fired}`);
+  assert(JSON.stringify(fire.puffs) !== JSON.stringify(fire.again), `smoke drifts differently each time: ${fired}`);
   await night.emulateMedia({ reducedMotion: 'reduce' });
-  const hung = await deaths();
+  const hung = await deaths(), cold = await burning();
+  assert(!cold.flickers && !cold.during[0] && !cold.during[1] && cold.size[1] > 0 && !cold.size[4], `reduced motion: a still flame, no smoke or embers: ${JSON.stringify(cold)}`);
   for (const kind of ['cut', 'burst', 'crash']) {
     assert(hung[kind].falling.bow < 10 && hung[kind].gone.bow === null && !hung[kind].gone.ring, `reduced motion: nothing swings, string and ring just fade: ${JSON.stringify(hung[kind])}`);
   }

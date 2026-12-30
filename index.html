@@ -121,7 +121,7 @@ function keepBest() {
 function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
-  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; snapped = null; unlocked = null;
+  rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; snapped = null; soot = []; unlocked = null;
   cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
   cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll(); blast = lit = null;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
@@ -254,16 +254,100 @@ function breakString(r, p) { // called at the cut, from the very curve that was 
     return { x: q.x - r.x, y: q.y - r.y };
   });
 }
-// A burnt kite: flames on it, and smoke trailing above as it drops.
-function drawBurning({ x, y }, spin) {
-  if (!calm.matches) for (let i = 1; i <= 7; i++) circle(x + Math.sin(i * 2.1 + spin) * i * 2.5, y - 8 - i * 15, 4 + i * 1.6, `rgba(150, 150, 165, ${0.5 * (1 - i / 8)})`);
-  [[-9, 3], [9, 0], [0, -12], [-2, 13]].forEach(([dx, dy], i) => {
-    const tall = 11 + (calm.matches ? 4 : 8 * Math.abs(Math.sin(spin * 1.3 + i * 1.7))), fx = x + dx, fy = y + dy;
-    blob(i % 2 ? '#fff3c0' : '#ff6b1a', () => {
-      ctx.moveTo(fx - 5, fy); ctx.quadraticCurveTo(fx - 4, fy - tall * 0.6, fx, fy - tall);
-      ctx.quadraticCurveTo(fx + 4, fy - tall * 0.6, fx + 5, fy); ctx.quadraticCurveTo(fx, fy + 6, fx - 5, fy);
-    });
+// A burnt kite: fire eats it from the bottom tip up, in BURN_SECONDS once it starts to fall.
+// u is how far through: 0 just caught, 1 burnt out. All of it is looks only.
+const BURN_SECONDS = 1.5, HOLES = [[-4, -2, 3.5, 0.15], [5, -7, 3, 0.3], [-1, -12, 2.5, 0.45]]; // x, y, size, from when
+const EDGE = [0, 2.5, -1.5, 1, -2.5, 2, -1, 3, 0]; // the ragged burning edge, every 4 px across
+const burnFront = (x, u) => 20 - 40 * u + x * 0.25 + EDGE[Math.round(x / 4) + 4];
+const burnShare = () => !frozen && snapped ? Math.min(1, snapped.age / BURN_SECONDS) : 0;
+// Reduced motion shows it part burnt and still, then fades it away.
+const burnLook = u => calm.matches ? { worn: 0.35, size: 1, fade: Math.min(1, (1 - u) / 0.3) } : { worn: u, size: 1 - 0.35 * u, fade: 1 };
+function drawBurnt(k, angle, u) {
+  if (u >= 1) return;
+  const { worn, size, fade } = burnLook(u), front = [-16, -12, -8, -4, 0, 4, 8, 12, 16].map(x => [x, burnFront(x, worn)]);
+  const path = points => { ctx.beginPath(); points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); };
+  const diamond = () => { path([[0, -18], [14, 0], [0, 18], [-14, 0]]); ctx.closePath(); };
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.translate(k.x, k.y); ctx.rotate(angle); ctx.scale(size, size);
+  if (worn < 0.3) line(0, 18, 3, 18 + 34 * (1 - worn / 0.3), '#4a2c1e'); // what is left of the tail
+  diamond(); ctx.clip();
+  path([[-20, -22], [20, -22], [20, front[8][1]], ...[...front].reverse(), [-20, front[0][1]]]); ctx.clip(); // the paper left
+  const holes = HOLES.map(([x, y, r, from]) => [x, y, Math.max(0, Math.min(r, (worn - from) * 14))]).filter(h => h[2]);
+  ctx.beginPath(); ctx.rect(-30, -30, 60, 60);
+  for (const [x, y, r] of holes) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2); }
+  ctx.clip('evenodd');
+  diamond(); ctx.fillStyle = '#7a4a32'; ctx.fill();
+  const deep = 5 + 22 * worn; // charred black from the edge, further up as it goes
+  path([...front.map(([x, y], i) => [x, y - deep - EDGE[(i + 3) % 9]]), ...[...front].reverse().map(([x, y]) => [x, y + 3])]);
+  ctx.fillStyle = '#100b0b'; ctx.fill();
+  path([[0, -18], [0, 18]]); ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
+  diamond(); ctx.strokeStyle = '#a8603a'; ctx.lineWidth = 2; ctx.stroke(); // a rim, to be seen against the night
+  ctx.strokeStyle = '#ff7a1a'; ctx.lineWidth = 3;
+  path(front); ctx.stroke(); // the edge still glows
+  ctx.lineWidth = 1.2;
+  for (const [x, y, r] of holes) { ctx.beginPath(); ctx.arc(x, y, r + 0.6, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.restore();
+}
+function drawFlame(k, angle, u) { // one ragged flame along the burning edge, licking upwards
+  if (u >= 1) return;
+  const { worn, size, fade } = burnLook(u), t = calm.matches ? 0 : air * 14;
+  const y = Math.max(-16, Math.min(16, burnFront(0, worn))), half = Math.max(3, 14 * (1 - Math.abs(y) / 18));
+  const cos = Math.cos(angle) * size, sin = Math.sin(angle) * size;
+  const base = [-3, -2, -1, 0, 1, 2, 3].map(i => {
+    const x = half * i / 3, room = 18 * (1 - Math.abs(x) / 14), by = Math.max(-room, Math.min(room, burnFront(Math.round(x / 4) * 4, worn)));
+    return { x: k.x + x * cos - by * sin, y: k.y + x * sin + by * cos };
   });
+  const tall = 24 * Math.min(1, 0.45 + 3 * u) * Math.min(1, (1 - u) / 0.25), low = Math.max(...base.map(p => p.y));
+  const hot = ctx.createLinearGradient(0, low + 2, 0, low - tall - 4);
+  hot.addColorStop(0, '#fff3c0'); hot.addColorStop(0.35, '#ff9a2e'); hot.addColorStop(1, 'rgba(225, 50, 20, 0.5)');
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.beginPath(); ctx.moveTo(base[0].x, base[0].y + 2);
+  for (let i = 0; i < 6; i++) { // tongues of uneven height that will not keep still
+    const tip = tall * (0.4 + 0.6 * Math.abs(Math.sin(t + i * 2.3))) * (i % 2 ? 0.65 : 1), mid = (base[i].x + base[i + 1].x) / 2;
+    ctx.lineTo(mid + 4 * Math.sin(t * 0.7 + i * 1.9), (base[i].y + base[i + 1].y) / 2 - tip);
+    ctx.lineTo(base[i + 1].x, base[i + 1].y - tip * 0.25);
+  }
+  for (let i = 6; i >= 0; i--) ctx.lineTo(base[i].x, base[i].y + 2);
+  ctx.closePath(); ctx.fillStyle = hot; ctx.fill();
+  ctx.restore();
+}
+let soot = []; // smoke and embers shed by the burning kite
+const PUFF = document.createElement('canvas'); // one soft puff, painted once
+PUFF.width = PUFF.height = 64;
+{
+  const g = PUFF.getContext('2d'), soft = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  soft.addColorStop(0, 'rgba(168, 160, 176, 0.9)'); soft.addColorStop(0.55, 'rgba(150, 144, 160, 0.45)'); soft.addColorStop(1, 'rgba(150, 144, 160, 0)');
+  g.fillStyle = soft; g.fillRect(0, 0, 64, 64);
+}
+function animateSoot(dt) {
+  for (const p of soot) {
+    p.age += dt;
+    p.x += (p.vx + (p.ember ? 0 : 16 * Math.sin(5 * p.age + p.r))) * dt;
+    p.y += p.vy * dt;
+    if (p.ember) p.vy += 320 * dt;
+  }
+  soot = soot.filter(p => p.age < p.life);
+  if (!hit || !hit.burst || calm.matches || snapped.age >= BURN_SECONDS) return;
+  const at = falling(kite);
+  for (snapped.next = snapped.next || 0; snapped.next < snapped.age; snapped.next += flair(0.04, 0.13)) {
+    const lobes = [0, 1, 2].map(() => [flair(-0.9, 0.9), flair(-0.7, 0.7), flair(0.35, 1.05)]); // no two puffs alike
+    soot.push({ x: at.x + flair(-8, 8), y: at.y + flair(-16, -2), vx: flair(-38, 38), vy: flair(-55, -8), r: flair(3.5, 10), lobes, age: 0, life: flair(0.55, 1.2) });
+    if (flair(0, 1) < 0.55) soot.push({ ember: true, x: at.x + flair(-9, 9), y: at.y + flair(0, 10), vx: flair(-55, 55), vy: flair(-40, 60), r: flair(1, 2.2), age: 0, life: flair(0.3, 0.6) });
+  }
+}
+function drawSoot(embers) {
+  ctx.save();
+  for (const p of soot) {
+    if (!!p.ember !== embers) continue;
+    const left = 1 - p.age / p.life;
+    if (embers) { circle(p.x, p.y, p.r, `rgba(255, 150, 60, ${left})`); continue; }
+    const r = p.r * (1 + 1.8 * p.age / p.life);
+    ctx.globalAlpha = 0.75 * left;
+    for (const [dx, dy, k] of p.lobes) ctx.drawImage(PUFF, p.x + r * (dx - k), p.y + r * (dy - k), 2 * r * k, 2 * r * k);
+  }
+  ctx.restore();
 }
 function ageStrings(dt) {
   for (const d of dropped) d.age += dt;
@@ -380,6 +464,7 @@ function afterDeath(dt) {
   ageStrings(dt);
   if (!snapped) snapped = snapMine(); // the game has paused on it: now mine lets go
   snapped.age += dt;
+  animateSoot(dt);
   for (const r of rivals) if (r.cut) { r.x -= r.vx * dt; tumble(r, dt); }
   if (kite.y > H + 40) return;
   if (hit) { kite.x -= 70 * dt; tumble(kite, dt); }
@@ -1436,12 +1521,14 @@ function draw() {
       ctx.globalAlpha = 1;
     }
   } else string(ANCHOR, kite, sagOf(kite.vy), mine, 3);
-  if (cutLoose) loose(me);
+  if (cutLoose && !(burnt && burnShare() >= 1)) loose(me); // nothing hangs from a burnt-out kite
   drawGrip(mine);
   const angle = cutLoose ? me.angle
     : state === 'over' && !hit ? calm.matches ? 0 : Math.sin((kite.y - ROOF) / 12) * 0.7 : tilt(kite.vy);
-  drawKite(me, burnt ? '#6b4330' : blink ? '#ffffff' : mine, angle, 0, tailFor(best));
-  if (burnt) drawBurning(me, kite.spin || 0);
+  if (burnt) {
+    const u = burnShare();
+    drawSoot(false); drawBurnt(me, angle, u); drawFlame(me, angle, u); drawSoot(true);
+  } else drawKite(me, blink ? '#ffffff' : mine, angle, 0, tailFor(best));
 
   let noteBox = null;
   if (note && state === 'play' && best < NEWCOMER_BEST) {
