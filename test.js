@@ -130,7 +130,7 @@ const assert = require('assert');
   const teller = await browser.newPage();
   teller.on('pageerror', e => errors.push(e.message));
   await teller.goto('file://' + __dirname + '/index.html');
-  const told = await teller.evaluate(() => {
+  var told = await teller.evaluate(() => {
     const meet = (rising) => {
       kite.y = 300; kite.vy = rising ? -100 : 100; held = rising;
       rivals = [{ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: Math.PI / 2, cut: false }];
@@ -202,7 +202,7 @@ const assert = require('assert');
   // The game itself: 40 thirtieths of a second at 60 and 70 px/s across and 180 px/s down.
   assert(lively.sameLogic && JSON.stringify(lively.end) === JSON.stringify([170, 440, 107, 540]), `the game still drops them straight: ${lively.end}`);
   await falls.emulateMedia({ reducedMotion: 'reduce' });
-  const still = await fall();
+  var still = await fall();
   assert(still.offLogic === 0 && still.angles.every(a => a === 0) && Math.max(...still.apart) === 0, 'reduced motion: straight down, no turning');
   await falls.close();
 
@@ -245,7 +245,7 @@ const assert = require('assert');
     trace = paint;
     return out;
   });
-  const slack = await slice(), seen = JSON.stringify(slack, (k, v) => k === 'shape' ? undefined : v);
+  var slack = await slice(), seen = JSON.stringify(slack, (k, v) => k === 'shape' ? undefined : v);
   assert(slack.score === 1 && slack.reel < 1e-6 && slack.fits < 1 && slack.met < 0.01, `starts exactly where the string was, in two pieces: ${seen}`);
   const fallingSteps = slack.steps.filter(s => s.shape);
   assert(fallingSteps.length === 9 && slack.steps.slice(9).every(s => !s.shape && s.pieces === 1), `gone in about a second: ${seen}`);
@@ -277,7 +277,7 @@ const assert = require('assert');
     return { calm: roll(0, 0), left: roll(2, 3), right: roll(2, 9), used };
   });
   const rolls = await rollFalls();
-  const range = (list, key) => [Math.min(...list.map(key)), Math.max(...list.map(key))];
+  var range = (list, key) => [Math.min(...list.map(key)), Math.max(...list.map(key))];
   const lefts = rolls.calm.filter(f => f.side < 0).length, side = range(rolls.calm, f => Math.abs(f.side)), drop = range(rolls.calm, f => f.drop), deep = range(rolls.calm, f => Math.abs(f.bow));
   const measured = JSON.stringify({ lefts, side, drop, deep, left: range(rolls.left, f => f.side), right: range(rolls.right, f => f.side), used: rolls.used });
   assert(lefts > 110 && lefts < 190 && new Set(rolls.calm.map(f => f.shape)).size === 300, `swings both ways, no two alike: ${measured}`);
@@ -592,11 +592,19 @@ const assert = require('assert');
     // The rocket climbs from the rooftops, smoke behind it that thins away.
     out.rocket = [0.1, 0.5].map(age => painted(paint(() => drawRocket(X, Y, age))));
     out.trail = [painted(paint(() => drawTrail(X, Y, 0.5))).n, painted(paint(() => drawTrail(X, Y, CRACK_WARN + 0.7))).n];
-    // The burst: nothing of it leaves the ring, whichever way it is turned.
-    cracker = null; let most = 0;
+    cracker = null;
     const at = (age, turn = 1) => { blast = { x: X, y: Y, age, turn }; return paint(drawBlast); };
-    for (let age = 0; age < BLAST_SECONDS; age += 0.04) for (let turn = 0; turn < 6.3; turn += 0.7) most = Math.max(most, farthest(at(age, turn)));
-    out.farthest = most;
+    const part = (draw, age, turn) => { blast = { x: X, y: Y, age, turn }; const it = blast; return paint(() => draw(it)); };
+    let bright = 0, deadly = 0, emberAlpha = 0, early = 0;
+    for (let age = 0; age < BLAST_SECONDS; age += 0.03) for (let turn = 0; turn < 6.3; turn += 0.7) {
+      bright = Math.max(bright, farthest(part(drawSparks, age, turn)));
+      if (age < CRACK_BANG) { deadly = Math.max(deadly, farthest(at(age, turn))); early += painted(part(drawEmbers, age, turn)).n; }
+      else scan(part(drawEmbers, age, turn), (d, a) => { emberAlpha = Math.max(emberAlpha, a); });
+    }
+    const sparkly = data => { let n = 0; scan(data, (d, a) => { if (a > 200) n++; }); return n; };
+    out.inside = { bright, deadly, early, emberAlpha, sparks: sparkly(part(drawSparks, 0.25, 1)) };
+    out.embers = painted(part(drawEmbers, 0.9, 1));
+    out.smoke = [0.5, 1.4].map(age => painted(part(drawSmoke, age, 1)).n);
     out.flash = [light(at(0.01)), light(at(0.2))];
     const used = new Set(), stroke = ctx.stroke, fill = ctx.fill;
     ctx.stroke = function () { used.add(ctx.strokeStyle); stroke.apply(this, arguments); };
@@ -605,7 +613,7 @@ const assert = require('assert');
     ctx.stroke = stroke; ctx.fill = fill;
     out.meaning = [...used].filter(c => c === '#ffd23f' || c === '#4fc3f7');
     out.colours = SPARKS.filter(c => used.has(c)).length;
-    out.glow = [0.1, 0.6].map(age => { blast = { x: X, y: Y, age, turn: 0 }; return paint(drawGlow)[((ROOF + 10) * W + X) * 4 + 3]; });
+    out.glow = [[0.1, 0, 10], [0.6, 0, 10], [0.9, 0, 10], [0.1, 150, 10], [0.1, 0, -140]].map(([age, dx, dy]) => { blast = { x: X, y: Y, age, turn: 0 }; return paint(drawGlow)[((ROOF + dy) * W + X + dx) * 4 + 3]; });
     // It outlasts the danger by a moment, once per firecracker, and a restart clears it.
     reset(); state = 'play'; cracker = { x: X, y: Y, age: CRACK_WARN + 0.01 };
     let shown = 0; for (let i = 0; i < 300; i++) { animateBlast(1 / 100); if (blast) shown++; }
@@ -628,15 +636,28 @@ const assert = require('assert');
     reset();
     return out;
   });
-  const look = await looks(), shows = JSON.stringify(look), CRACK_REACH = 48;
+  var look = await looks(), shows = JSON.stringify(look), CRACK_REACH = 48;
   assert(look.filling.every((v, i) => !i || v > look.filling[i - 1] + 0.1) && look.filling[0] < 0.2 && look.filling[3] > 0.9, `the ring fills up: ${shows}`);
   assert(look.rocket[0].bottom > 480 && look.rocket[1].top < look.rocket[0].top - 60 && look.trail[0] > 100 && !look.trail[1], `a rocket climbs from the rooftops and its smoke fades: ${shows}`);
-  assert(look.farthest > CRACK_REACH - 8 && look.farthest <= CRACK_REACH + 1.5, `the burst fills the ring and stays in it: ${shows}`);
-  assert(look.flash[0] > 190 && look.flash[1] < 120, `one quick flash: ${shows}`);
+  assert(look.inside.bright > CRACK_REACH - 8, `the sparks fill the ring: ${shows}`);
+  assert(look.flash[0] > 200 && look.flash[1] < look.flash[0] * 0.75, `one quick flash: ${shows}`);
+  const { bright, deadly, early, emberAlpha, sparks } = look.inside;
+  assert(bright <= CRACK_REACH + 1.5 && deadly <= CRACK_REACH + 1.5 && !early && emberAlpha > 0 && emberAlpha <= 140, `nothing that looks dangerous leaves the ring: ${shows}`);
+  assert(sparks > 1200 && look.smoke[0] > 2500 && look.smoke[1] > 6000 && look.embers.bottom > 300 + CRACK_REACH + 15, `full strength: thick sparks and smoke, embers falling: ${shows}`);
   assert(!look.meaning.length && look.colours >= 4, `coloured sparks, none in my kite's yellow or blue: ${shows}`);
-  assert(look.glow[0] > 30 && !look.glow[1], `the rooftops light up briefly: ${shows}`);
-  assert(look.lasts > 0.9 && look.lasts < 1.3 && look.cleared[0] && !look.cleared[1], `sparks and smoke last a moment: ${shows}`);
+  assert(look.glow[0] > 140 && look.glow[1] > 30 && !look.glow[2] && look.glow[3] > 40 && !look.glow[4], `the rooftops light up wide and bright, briefly, without lighting the sky: ${shows}`);
+  assert(look.lasts > 1.6 && look.lasts < 2 && look.cleared[0] && !look.cleared[1], `sparks and smoke last a moment: ${shows}`);
   assert(Math.abs(look.held - 0.2) < 0.001 && look.kept > 0.6, `held through the pause: ${shows}`);
+  // Never over the danger: every effect is painted before any string or kite.
+  assert.deepStrictEqual(await night.evaluate(() => {
+    reset(); state = 'play'; cracker = { x: 180, y: 300, age: CRACK_WARN + 0.02 }; blast = { x: 180, y: 300, age: 0.02, turn: 1 };
+    rivals = [makeRival()]; rivals[0].x = 200;
+    const order = [], real = [drawGlow, drawCracker, string, drawKite];
+    const note = (name, f) => (...a) => { if (order.at(-1) !== name) order.push(name); f(...a); };
+    drawGlow = note('effect', real[0]); drawCracker = note('effect', real[1]); string = note('danger', real[2]); drawKite = note('danger', real[3]);
+    draw(); [drawGlow, drawCracker, string, drawKite] = real; reset();
+    return order;
+  }), ['effect', 'danger'], 'strings and kites are painted over the burst');
   await night.emulateMedia({ reducedMotion: 'reduce' });
   const hushed = await looks();
   assert(hushed.still && hushed.calmLight < 160 && !hushed.calmGlow && !hushed.rockets, `reduced motion: a still burst, no flash, glow or rocket: ${JSON.stringify(hushed)}`);
@@ -1079,7 +1100,7 @@ const assert = require('assert');
     reset();
     return out;
   });
-  const moving = await follow(), shows = JSON.stringify(moving);
+  var moving = await follow(), shows = JSON.stringify(moving);
   assert(moving.calm.turn === 0 && moving.calm.long === 0, `nothing without a storm: ${shows}`);
   assert(moving.left.turn < moving.weak.turn && moving.weak.turn < 0 && moving.right.turn > 0, `kites tip with the gust: ${shows}`);
   assert(moving.left.tip < moving.weak.tip - 5 && moving.right.tip > 20 && moving.left.tip < -20, `tails stream with it: ${shows}`);
@@ -1387,7 +1408,7 @@ const assert = require('assert');
   const lean = f => Math.atan2(f.p.shoulder.x - f.p.hip.x, f.p.hip.y - f.p.shoulder.y) * 180 / Math.PI;
   const leans = [acts.idle, settled.pull, settled.release].map(list => list.reduce((sum, f) => sum + lean(f), 0) / list.length);
   assert(leans[1] < leans[0] - 10 && leans[1] > leans[0] - 22 && Math.abs(leans[2] - leans[0]) < 6, `upper body leans back a little to pull: ${leans.map(v => v.toFixed(0))}`);
-  const range = pick => { const v = [...acts.idle, ...acts.pull, ...acts.release].map(f => pick(f.p)); return Math.max(...v) - Math.min(...v); };
+  var range = pick => { const v = [...acts.idle, ...acts.pull, ...acts.release].map(f => pick(f.p)); return Math.max(...v) - Math.min(...v); };
   assert(range(p => p.hip.x) < 1.5 && range(p => p.hip.y) < 2, 'hips almost still');
   for (const leg of ['nearLeg', 'farLeg']) assert(range(p => p[leg].foot.x) + range(p => p[leg].foot.y) < 0.01, 'feet planted');
   assert(mean(acts.idle, 'knee') < 175, 'knees bent');
@@ -1430,7 +1451,7 @@ const assert = require('assert');
     });
     rest(); return { hop, slump, back, fall, cut, crashReset, cutReset, stopped };
   });
-  const moving = await reactions();
+  var moving = await reactions();
   assert(Math.max(...moving.hop.map(f => f.up)) > 7, 'both feet leave the ledge on a cut');
   assert(Math.max(...moving.hop.map(f => f.fist)) > 25, 'throws an arm up');
   const top = moving.hop.reduce((a, b) => b.fist > a.fist ? b : a);
@@ -1441,7 +1462,7 @@ const assert = require('assert');
   assert(Math.abs(moving.back) < 1.5, 'stands up again as the next run starts');
   // Hitting the roof: a flinch first, then a slump of its own.
   const faces = list => list.map(f => f.face).filter((f, i, all) => f !== all[i - 1]);
-  const told = JSON.stringify([faces(moving.fall), faces(moving.cut), moving.fall[8], moving.fall.at(-1), moving.cut.at(-1)], (k, v) => k === 'pose' ? undefined : v);
+  var told = JSON.stringify([faces(moving.fall), faces(moving.cut), moving.fall[8], moving.fall.at(-1), moving.cut.at(-1)], (k, v) => k === 'pose' ? undefined : v);
   assert.deepStrictEqual([faces(moving.fall), faces(moving.cut)], [['startled', 'wince'], ['smile', 'sad']], `no smile after a crash; a cut as before: ${told}`);
   assert(moving.fall[8].x < -3 && moving.fall[8].free > 15, `jerks back and lets go with one hand: ${told}`);
   const rueful = moving.fall.at(-1), beaten = moving.cut.at(-1);
@@ -1673,7 +1694,7 @@ const assert = require('assert');
   }
 
   // Buildings never scroll; clouds and birds never stop, not even while a cut is frozen or after it.
-  const still = await browser.newPage({ viewport: { width: 1180, height: 820 } });
+  var still = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   await still.goto('file://' + __dirname + '/index.html');
   const paint = () => still.evaluate(() => {
     const only = (...keep) => { // a picture of just these
@@ -1688,7 +1709,7 @@ const assert = require('assert');
     skyAt = 0; return { roofs: only('roofs'), sky: only('sky'), frozen, state };
   });
   await still.evaluate(() => { reset(); state = 'play'; held = false; spawnIn = 1e9; });
-  const seen = [await paint()]; await still.waitForTimeout(250); seen.push(await paint());
+  var seen = [await paint()]; await still.waitForTimeout(250); seen.push(await paint());
   await still.evaluate(() => { state = 'over'; hit = { x: 100, y: 400 }; frozen = 0.5; });
   seen.push(await paint()); await still.waitForTimeout(200); seen.push(await paint());
   assert(seen[3].frozen > 0, 'still inside the freeze');
