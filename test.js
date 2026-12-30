@@ -500,7 +500,7 @@ const assert = require('assert');
     reset(); state = 'play'; const stars = [], star = sparkle, ys = [], fill = ctx.fillText;
     sparkle = (...a) => { stars.push(1); star(...a); };
     ctx.fillText = function (s, x, y) { if (s === '+5') ys.push(y); fill.apply(this, arguments); };
-    for (const age of [0.2, 0.6]) { shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1.8 - age, at: { x: 120, y: 300 } }; drawGoldNews(); }
+    for (const age of [0.2, 0.6]) { shout = { words: 'Golden kite cut! +5', points: '+5', total: 1.8, left: 1.8 - age, at: { x: 120, y: 300 } }; drawGoldNews(); }
     sparkle = star; ctx.fillText = fill; reset();
     return [stars.length, ys[0] - ys[1]];
   });
@@ -519,7 +519,7 @@ const assert = require('assert');
     frame = () => {};
     const dice = Math.random; let used = 0;
     const said = () => { const list = [], fill = ctx.fillText; ctx.fillText = function (s) { list.push(String(s)); fill.apply(this, arguments); }; draw(); ctx.fillText = fill; return list; };
-    const fresh = n => { reset(); state = 'play'; spawnIn = 1e9; score = n; held = false; kite.y = 300; kite.vy = 0; };
+    const fresh = n => { reset(); state = 'play'; spawnIn = 1e9; score = n; bossNext = 1e9; held = false; kite.y = 300; kite.vy = 0; };
     // Twenty minutes at each score, the kite kept above every ring: the quiet between them.
     const quiet = n => {
       crackSeed = 7; fresh(n); used = 0; Math.random = () => (used++, dice());
@@ -1098,10 +1098,11 @@ const assert = require('assert');
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
     window.reseed = n => { seed = n; goldSeed = n; crackSeed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed, cracker: cracker && { ...cracker }, fuse, fuseDue, crackSeed });
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed, cracker: cracker && { ...cracker }, fuse, fuseDue, crackSeed, boss: boss && { ...boss }, bossNext, bosses, bossCuts });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed, fuse, fuseDue, crackSeed } = s);
+      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds, goldsCame, goldSeed, fuse, fuseDue, crackSeed, bossNext, bosses, bossCuts } = s);
+      boss = s.boss && { ...s.boss };
       cracker = s.cracker && { ...s.cracker }; state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
@@ -1112,14 +1113,15 @@ const assert = require('assert');
           load(path); if (hold) press(); else release();
           for (let i = 0; i < 24 && state === 'play'; i++) step();
           if (state !== 'play') continue;
-          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score, held, Math.round(atTop * 5), Math.round(offFor * 10)].join();
+          const key = [Math.round(kite.y / 15), Math.round(kite.vy / 60), score, held, Math.round(atTop * 5), Math.round(offFor * 10), boss && [boss.phase, boss.hearts, Math.round(boss.x / 10), Math.round(boss.base / 20)]].join();
           if (!next.has(key)) next.set(key, snap());
         }
         paths = [...next.values()]
-          .sort((a, b) => b.score - a.score || Math.abs(a.kite.y - 300) - Math.abs(b.kite.y - 300))
+          .sort((a, b) => b.score - a.score || (a.boss?.hearts ?? 9) - (b.boss?.hearts ?? 9) || Math.abs(a.kite.y - 300) - Math.abs(b.kite.y - 300))
           .slice(0, window.beam || 40); // too few can miss a way through, never invent one
         if (!paths.length) return false;
       }
+      load(paths[0]); window.snapshot = () => paths[0]; // carry on from the best line, if asked
       window.most = paths[0].score; // the best any surviving line of play reached
       return true;
     };
@@ -1155,7 +1157,7 @@ const assert = require('assert');
     // One full gust to the left, at a given strength of storm.
     const at = (n, level) => {
       let rolls = 0; Math.random = () => (rolls++, 0.9);
-      reset(); state = 'play'; score = n; storm = level; windTime = GUST_SECONDS / 2; spawnIn = 0; held = false;
+      reset(); state = 'play'; score = n; bossNext = 1e9; storm = level; windTime = GUST_SECONDS / 2; spawnIn = 0; held = false;
       step();
       const made = rolls, moved = rivals[0].vx, vx = moved / quicken(), from = rivals[0].x, gravity = kite.vy / DT, x = kite.x;
       step();
@@ -1165,6 +1167,7 @@ const assert = require('assert');
     const out = { calm: [at(0, 0), at(49, 0)], from50: at(70, 1), from100: at(130, 2) };
     // How it arrives: nothing at 49, then over five seconds from 50, and again from 100.
     reset(); state = 'play'; spawnIn = 1e9;
+    bossNext = 1e9; // no boss: this is about the wind
     out.phase = [[49, 5], [50, 2.5], [50, 2.5], [99, 5], [100, 2.5], [100, 5]].map(([n, seconds]) => {
       score = n;
       for (let i = 0; i < seconds * 120; i++) { held = kite.y > 300; step(); }
@@ -1185,7 +1188,7 @@ const assert = require('assert');
 
   // Gusts take turns left and right, smoothly, each warned of beforehand, and never off screen.
   const gusts = await page.evaluate(() => {
-    reset(); state = 'play'; score = 150; storm = 2; spawnIn = 1e9;
+    reset(); state = 'play'; score = 150; bossNext = 1e9; storm = 2; spawnIn = 1e9;
     const xs = [], winds = [], warnings = [], turns = [];
     let way = 0;
     for (let i = 0; i < 120 * GUST_SECONDS * 5; i++) {
@@ -1213,7 +1216,7 @@ const assert = require('assert');
     const stuck = [];
     for (let n = 1; n <= 40; n++) {
       for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
-        reset(); reseed(n * 7919); state = 'play'; score = 150; storm = 2; windTime = n % 24 / 2; elapsed = 120; spawnIn = 1e9;
+        reset(); reseed(n * 7919); state = 'play'; score = 150; bossNext = 1e9; storm = 2; windTime = n % 24 / 2; elapsed = 120; spawnIn = 1e9;
         const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * 1.3 * quicken();
         rivals.push(r); kite.x = homeX(); kite.y = y; kite.vy = vy;
         if (!survives(8)) stuck.push({ n, y, vy });
@@ -1225,7 +1228,7 @@ const assert = require('assert');
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [];
     for (let n = 1; n <= 24; n++) {
-      reset(); reseed(n * 104729); state = 'play'; score = 150; storm = 2; windTime = n % 12; elapsed = 130;
+      reset(); reseed(n * 104729); state = 'play'; score = 150; bossNext = 1e9; storm = 2; windTime = n % 12; elapsed = 130;
       if (!survives(60)) stuck.push(n);
     }
     return stuck;
@@ -1240,7 +1243,7 @@ const assert = require('assert');
     rates.push(await timed.evaluate(async hz => {
       const real = frame; requestAnimationFrame = () => 0; frame = () => {};
       await new Promise(done => setTimeout(done, 100));
-      reset(); state = 'play'; score = 130; elapsed = 130; spawnIn = 1e9; kite.y = 400; kite.vy = 0;
+      reset(); state = 'play'; score = 130; bossNext = 1e9; elapsed = 130; spawnIn = 1e9; kite.y = 400; kite.vy = 0;
       rivals.push({ x: 1500, base: 250, y: 250, vy: 0, vx: 100, amp: 60, w: 2, t: 0, cut: false });
       held = false; acc = DT / 2; last = 0;
       let now = 0;
@@ -1272,7 +1275,7 @@ const assert = require('assert');
     const out = { tried: 0, crossed: 0, wrong: 0, curveOnly: 0 };
     for (let n = 0; n < 1500; n++) {
       const mine = n % 2 === 0;
-      reset(); state = 'play'; score = 130; storm = 2; windTime = roll(0, 4 * GUST_SECONDS); spawnIn = 1e9;
+      reset(); state = 'play'; score = 130; bossNext = 1e9; storm = 2; windTime = roll(0, 4 * GUST_SECONDS); spawnIn = 1e9;
       held = mine; kite.y = roll(90, 470); kite.vy = mine ? -100 : 100;
       const r = { x: roll(-40, 300), base: roll(100, 420), vy: 0, vx: 0, amp: 40, w: 2, t: Math.PI / 2, cut: false };
       rivals.push(r); step();
@@ -1312,7 +1315,7 @@ const assert = require('assert');
                faint: streak.length ? +ctx.strokeStyle.match(/([\d.]+)\)$/)[1] : 0 };
     };
     // How far the streaks travel in a tenth of a second.
-    const speed = t => { reset(); state = 'play'; score = 150; storm = 2; windTime = t; spawnIn = 1e9; for (let i = 0; i < 12; i++) step(); return streakRun; };
+    const speed = t => { reset(); state = 'play'; score = 150; bossNext = 1e9; storm = 2; windTime = t; spawnIn = 1e9; for (let i = 0; i < 12; i++) step(); return streakRun; };
     const half = GUST_SECONDS / 2;
     const out = { calm: look(0, half), left: look(2, half), right: look(2, half + GUST_SECONDS), weak: look(2, 0.6), speeds: [speed(half), speed(0.6), speed(half + GUST_SECONDS)] };
     reset();
@@ -1394,9 +1397,9 @@ const assert = require('assert');
     const dice = Math.random;
     const at = n => {
       let rolls = 0; Math.random = () => (rolls++, 0.5);
-      reset(); state = 'play'; score = n; storm = 0; elapsed = 130; spawnIn = 0; step();
+      reset(); state = 'play'; score = n; bossNext = 1e9; storm = 0; elapsed = 130; spawnIn = 0; step();
       const ordinary = rivals[0], wait = spawnIn, used = rolls;
-      reset(); state = 'play'; score = n; storm = 0; elapsed = 130; spawnIn = 1e9; cuts = 5; step();
+      reset(); state = 'play'; score = n; bossNext = 1e9; storm = 0; elapsed = 130; spawnIn = 1e9; cuts = 5; step();
       return [ordinary.vx / (1 + 0.01 * notches()), wait / (1 - 0.02 * notches()), used, rivals[0].vx];
     };
     const made = [0, 19, 20, 30, 40, 60, 80, 100, 500].map(at); Math.random = dice;
@@ -1410,7 +1413,7 @@ const assert = require('assert');
     const dice = Math.random;
     const at = n => { // one spawn at this score, on fixed dice
       let rolls = 0; Math.random = () => (rolls++, 0.5);
-      reset(); state = 'play'; score = n; storm = 2; windTime = 0; elapsed = 130; spawnIn = 0; step();
+      reset(); state = 'play'; score = n; bossNext = 1e9; storm = 2; windTime = 0; elapsed = 130; spawnIn = 0; step();
       return [notches(), spawnIn, rivals[0].vx / quicken(), rolls];
     };
     const scores = [0, 99, 100, 149, 150, 153, 199, 200, 299, 300, 349, 350, 1599, 1600, 5000];
@@ -1433,7 +1436,7 @@ const assert = require('assert');
         step = () => { one(); spawnIn = Math.min(spawnIn, GAP_MIN * gapFactor(elapsed) * (1 - 0.02 * notches())); };
       }
       for (let n = 1; n <= (worst ? 8 : 16); n++) {
-        reset(); reseed(n * 104729); state = 'play'; score = 1600; storm = 2; windTime = n % 12; elapsed = 130;
+        reset(); reseed(n * 104729); state = 'play'; score = 1600; bossNext = 1e9; storm = 2; windTime = n % 12; elapsed = 130;
         if (!survives(60)) stuck.push({ worst, n });
       }
     }
@@ -1446,7 +1449,7 @@ const assert = require('assert');
     const stuck = []; let tried = 0;
     for (const [n, level] of [[20, 0], [50, 1], [150, 2], [1600, 2]]) for (const cy of CRACK_Y.concat(300)) {
       for (const later of [-60, 0, 60, 120, 200, 280]) for (const y of [90, 200, 300, 400, 480]) {
-        reset(); reseed(++tried); state = 'play'; score = n; storm = level; windTime = tried % 24 / 2; elapsed = 130; spawnIn = 1e9;
+        reset(); reseed(++tried); state = 'play'; score = n; bossNext = 1e9; storm = level; windTime = tried % 24 / 2; elapsed = 130; spawnIn = 1e9;
         const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * (1 + 0.01 * notches()) * quicken() * (level ? 1.3 : 1); r.x += later; rivals.push(r);
         kite.x = homeX(); kite.y = y; kite.vy = [-220, 0, 220][tried % 3];
         cracker = { x: KITE_X + wind(windTime + CRACK_WARN) * byStorm(REACH), y: cy, age: 0 };
@@ -1459,11 +1462,94 @@ const assert = require('assert');
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [];
     for (const n of [20, 80]) for (let g = 1; g <= 8; g++) {
-      reset(); reseed(g * 104729); state = 'play'; score = n; storm = n >= 50 ? 1 : 0; elapsed = 130;
+      reset(); reseed(g * 104729); state = 'play'; score = n; bossNext = 1e9; storm = n >= 50 ? 1 : 0; elapsed = 130;
       if (!survives(60)) stuck.push({ n, g });
     }
     return stuck;
   }), [], 'a minute with firecrackers can be survived');
+
+  // The boss: when it comes, what it takes to beat it, and that it can always be beaten.
+  const bossy = await page.evaluate(() => {
+    const out = {}, run = seconds => { for (let i = 0; i < seconds * 120 && state === 'play'; i++) { step(); kite.y = 250; kite.vy = 0; kite.x = homeX(); } };
+    const fresh = score_ => { reset(); reseed(3); state = 'play'; score = score_; held = false; kite.y = 250; kite.vy = 0; };
+    fresh(29); spawnIn = 1e9; run(3); out.before = boss;
+    fresh(33); run(0.1); out.jumped = [boss?.phase, boss?.hearts, rivals.length];
+    fresh(29); rivals.push({ x: 300, base: 150, y: 150, vy: 0, vx: 60, amp: 0, w: 0, t: 0, cut: false }); spawnIn = 1e9; score = 30; run(1);
+    out.waits = [boss, rivals.length]; rivals = []; run(0.1); out.then = boss?.phase;
+    fresh(30); cuts = goldAt = 5; fuse = 1e9; spawnIn = 0; run(0.1); run(1.8); out.warning = [boss.phase, rivals.length, cracker]; run(0.5); out.attacks = boss.phase;
+    // Each heart: the same rule, then it pulls back out of reach and comes again, faster.
+    const meet = (rise, red) => { boss.phase = 'attack'; boss.x = 110; boss.base = boss.y = 300; boss.t = red ? Math.PI / boss.w - 0.001 : 0; held = false; kite.y = 300; kite.vy = rise ? -100 : 100; step(); };
+    boss.w = 1.6; meet(false, false); out.bothFall = [state, boss.hearts];
+    const speeds = [], waits = [];
+    for (let n = 0; n < 2; n++) {
+      speeds.push(boss.vx); meet(true, n === 1);
+      waits.push([boss.phase, boss.hearts, score]);
+      for (let i = 0; i < 600 && boss.phase === 'back'; i++) { step(); kite.y = 90; kite.vy = 0; if (crossing(boss) && boss.x >= BOSS_BACK) waits.push('reach'); }
+    }
+    speeds.push(boss.vx); out.hearts = waits; out.faster = speeds[0] < speeds[1] && speeds[1] < speeds[2];
+    meet(true, false); out.won = [boss, score, bosses, bossNext, rivals.length, rivals[0]?.cut, fuse, rivals.filter(r => !r.cut).length];
+    run(1); out.calmAfter = rivals.filter(r => !r.cut && !r.gold).length;
+    fresh(30); run(2.5); meet(false, true); out.cutMe = [state, !!hit];
+    fresh(30); run(2.5); reset(); out.restart = [boss, bossNext, bosses];
+    out.counts = [0, 1, 2, 3].map(n => { fresh(30 + 50 * n); bosses = n; bossNext = 30 + 50 * n; run(0.1); return [boss.hearts, bossNext]; });
+    fresh(30); run(2.5); out.leaves = (() => { boss.x = -129.9; step(); return [boss.phase, boss.x > W]; })();
+    return out;
+  });
+  assert.deepStrictEqual([bossy.before, bossy.jumped, bossy.waits, bossy.then], [null, ['warn', 3, 0], [null, 1], 'warn'], `when the boss comes: ${JSON.stringify(bossy)}`);
+  assert.deepStrictEqual([bossy.warning, bossy.attacks], [['warn', 0, null], 'attack'], `a short warning, and nothing else in the sky: ${JSON.stringify(bossy)}`);
+  assert.deepStrictEqual([bossy.bothFall, bossy.hearts, bossy.faster], [['play', 3], [['back', 2, 30], ['back', 1, 30]], true], `hearts, a pull back out of reach, then faster: ${JSON.stringify(bossy)}`);
+  assert.deepStrictEqual([bossy.won.slice(0, 6), bossy.calmAfter, bossy.cutMe, bossy.restart, bossy.leaves], [[null, 40, 1, 80, 1, true], 0, ['over', true], [null, 30, 0], ['attack', true]], `winning, losing, restarting: ${JSON.stringify(bossy)}`);
+  assert.deepStrictEqual(bossy.counts, [[3, 30], [4, 80], [5, 130], [5, 180]], 'three hearts, then four, then five');
+  // Whatever my kite was doing when it charged, a way to the next heart exists, and a way
+  // through the whole fight.
+  const beaten_ = await page.evaluate(() => {
+    const stuck = []; let tried = 0;
+    for (const [n, level] of [[30, 0], [80, 1], [130, 2], [1600, 2]]) for (let taken = 0; taken < 5; taken++) {
+      for (const y of [80, 200, 300, 400, 480]) for (const vy of [-220, 0, 220]) {
+        reset(); reseed(++tried); state = 'play'; score = n; storm = level; windTime = tried % 24 / 2; elapsed = 130; spawnIn = 1e9;
+        kite.x = homeX(); kite.y = y; kite.vy = vy; atTop = tried % 3 ? 0 : CEILING_GRACE; bossNext = n;
+        boss = { phase: 'warn', wait: 0, hearts: 5 - taken, max: 5, taken, x: 0, y: 0, vy: 0, cut: false };
+        step();
+        const left = boss.hearts;
+        let out = false;
+        for (let s = 0; s < 12 && !out; s++) { if (!survives(1)) break; const at = snapshot(); out = !at.boss || at.boss.hearts < left; }
+        if (!out) stuck.push({ n, taken, y, vy });
+      }
+    }
+    const whole = [];
+    for (const [n, b] of [[30, 0], [80, 1], [130, 2], [1600, 6]]) for (let g = 1; g <= 4; g++) {
+      reset(); reseed(g * 104729); state = 'play'; score = n; bosses = b; bossNext = n; storm = n >= 100 ? 2 : n >= 50 ? 1 : 0; elapsed = 130; windTime = g * 3;
+      if (!survives(45) || window.most < n + BOSS_POINTS) whole.push({ n, g, most: window.most });
+    }
+    return { tried, stuck: stuck.slice(0, 5), whole };
+  });
+  assert.deepStrictEqual(beaten_, { tried: 300, stuck: [], whole: [] }, 'a perfect player can always beat the boss');
+
+  // Its sounds, and reduced motion: no flapping, no pulse, no paper rain.
+  const bossLooks = () => page.evaluate(() => {
+    reset(); state = 'play';
+    const paint = () => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
+      boss = { phase: 'warn', hearts: 3, max: 3 }; drawWarning(); drawBoss({ x: 180, y: 400 }, '#fff', 0, 0);
+      shout = { words: 'Boss beaten!', total: 2.4, left: 1.6, party: true }; boss = null; drawBossNews(); shout = null;
+      return ctx.getImageData(0, 0, W, H).data;
+    };
+    clock = air = 0; const one = paint(); clock = air = 0.33; const two = paint();
+    let changed = 0; for (let i = 0; i < one.length; i += 4) if (one[i] !== two[i] || one[i + 3] !== two[i + 3]) changed++;
+    ctx.clearRect(0, 0, W, H); shout = { total: 2.4, left: 1.6, party: true }; drawBossNews(); shout = null;
+    const rain = ctx.getImageData(0, 0, W, H).data.some(v => v);
+    const real = play, played = []; play = name => played.push(name);
+    reset(); Object.assign(heard, { score: 0, state: 'play', beaten: false, golds: 0, bosses: 0, bossCuts: 0 }); state = 'play';
+    bossCuts = 1; listen(); bossCuts = 3; bosses = 1; score = 10; listen();
+    play = real; reset(); clock = air = 0;
+    return { changed, rain, played: played.filter(n => n !== 'best') };
+  });
+  const lit_ = await bossLooks();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const calm_ = await bossLooks();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert(lit_.changed > 200 && lit_.rain && calm_.changed === 0 && !calm_.rain, `reduced motion holds the boss still: ${JSON.stringify([lit_, calm_])}`);
+  assert.deepStrictEqual(lit_.played, ['cut', 'gold'], 'a cut for each heart, the big one for the win');
 
   // The golden kite, at every time it appears and in the strongest wind: never a trap, always catchable.
   const golden = await page.evaluate(() => {
@@ -1471,7 +1557,7 @@ const assert = require('assert');
     let tried = 0;
     for (const [time, level, at] of [[0, 0, 5], [20, 0, 17], [RAMP_END, 0, 29], [RAMP_END, 2, 41], [RAMP_END, 2, 1600]]) {
       for (let n = 0; n < 6; n++) for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
-        reset(); reseed(n + 1); state = 'play'; elapsed = time; spawnIn = 1e9; storm = level; score = level ? 150 : at; windTime = n;
+        reset(); reseed(n + 1); state = 'play'; elapsed = time; spawnIn = 1e9; storm = level; score = level ? 150 : at; bossNext = 1e9; windTime = n;
         cuts = at; goldAt = at; step(); goldAt = 1e9;
         const r = rivals[0]; r.t = n * 0.45; kite.x = homeX(); kite.y = y; kite.vy = vy;
         const had = score; tried++;
@@ -1805,7 +1891,7 @@ const assert = require('assert');
       read('all tails', () => { state = 'over'; hit = { x: 100, y: 600 }; best = 120; });
       read('firecracker', () => { state = 'play'; best = 30; score = 30; cracker = { x: 180, y: 230, age: 0.5 }; });
       read('caught by one', () => { state = 'over'; best = 30; score = 30; hit = { x: 200, y: 380, burst: true }; cracker = null; });
-      read('golden news', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1, at: { x: 40, y: 130 } }; });
+      read('golden news', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; shout = { words: 'Golden kite cut! +5', points: '+5', total: 1.8, left: 1, at: { x: 40, y: 130 } }; });
       read('new tail', () => { state = 'play'; best = 100; score = 100; unlocked = { kind: 'tail', name: 'Grand tail', left: 1 }; });
       read('new outfit', () => { state = 'play'; best = 200; score = 200; unlocked = { kind: 'outfit', name: 'White cap', left: 1 }; });
       read('everything unlocked', () => { state = 'over'; hit = { x: 100, y: 600 }; best = 620; });

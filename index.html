@@ -123,7 +123,7 @@ function reset() {
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; snapped = null; soot = []; unlocked = null;
   cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
-  cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll(); blast = lit = null;
+  cracker = null; boss = null; bossNext = BOSS_FIRST; bosses = bossCuts = 0; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll(); blast = lit = null;
   lesson = null; taught = {}; lessonSpot = 0;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
@@ -138,7 +138,7 @@ let cuts, golds, goldAt, goldsCame; // rivals cut this run, golden ones among th
 let goldSeed = 1 + Math.floor(Math.random() * 2147483646); // its own dice for the gap, fresh each time
 const goldGap = () => GOLD_GAP[0] + (goldSeed = goldSeed * 16807 % 2147483647) % (GOLD_GAP[1] - GOLD_GAP[0] + 1);
 let shout;               // what is being said about it: { words, total, left, at }
-const say = (words, total, at) => { shout = { words, total, left: total, at }; };
+const say = (words, total, at, points) => { shout = { words, total, left: total, at, points }; };
 function makeGold() {
   const base = [250, 180, 340][goldsCame++ % 3];
   return { x: W + 30, base, y: base, vy: 0, vx: 70 * speedFactor(elapsed) * quicken(), amp: 80, w: 2.2, t: 0, cut: false, gold: true };
@@ -164,7 +164,7 @@ function launch() { // near my kite's height, and where the wind will have carri
 }
 function stepCracker(dt) {
   if (cracker) { if ((cracker.age += dt) >= CRACK_WARN + CRACK_BANG) cracker = null; return; }
-  if (score < CRACK_FROM || state !== 'play') return;
+  if (score < CRACK_FROM || state !== 'play' || bossDue()) return;
   if ((fuse += dt / crackEvery()) < fuseDue) return;
   launch(); fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll();
 }
@@ -175,6 +175,60 @@ function scorches({ x, y }, radius) {
   if (u / 14 + v / 18 <= 1) return true;
   const t = Math.max(0, Math.min(1, (v * 18 - (u - 14) * 14) / (14 * 14 + 18 * 18))); // along its nearest edge
   return Math.hypot(u - 14 + 14 * t, v - 18 * t) < radius;
+}
+
+// The boss kite: at 30 points, then every 50. The other kites leave, a short warning, and it
+// comes alone, with no firecrackers. Its string cuts and is cut by the same rule, but it takes
+// several cuts, shown as hearts. It rolls no dice.
+const BOSS_FIRST = 30, BOSS_EVERY = 50, BOSS_HEARTS = [3, 4, 5], BOSS_POINTS = 10;
+const BOSS_WARN = 2, BOSS_SPEED = 65, BOSS_FASTER = 0.1, BOSS_SWING = 80; // 10% faster after each cut
+const BOSS_BACK = W - 30, BOSS_PULL = 300, BOSS_REST = 0.8, BOSS_GONE = -130; // no string of mine reaches BOSS_BACK
+let boss, bossNext, bosses, bossCuts;
+const bossDue = () => !!boss || score >= bossNext;
+const bossHeight = y => Math.max(SKY_TOP + BOSS_SWING, Math.min(SKY_LOW - BOSS_SWING, y));
+function charge(x, y) {
+  const b = boss;
+  b.phase = 'attack'; b.t = 0; b.x = x; b.y = b.base = bossHeight(y);
+  b.vx = BOSS_SPEED * (1 + BOSS_FASTER * b.taken); b.w = 1.6 + 0.12 * b.taken;
+}
+function stepBoss() {
+  const b = boss;
+  if (!b) {
+    if (score < bossNext || rivals.length || cracker) return; // not before the sky has emptied
+    const hearts = BOSS_HEARTS[Math.min(bosses, BOSS_HEARTS.length - 1)];
+    boss = { phase: 'warn', wait: BOSS_WARN, hearts, max: hearts, taken: 0, x: W + 30, y: 250, vy: 0, cut: false };
+    return;
+  }
+  if (b.phase === 'warn') { if ((b.wait -= DT) <= 0) charge(W + 30, kite.y); return; }
+  if (b.phase === 'back') { // out of reach, lining up with my kite: harmless until it charges again
+    const to = bossHeight(kite.y);
+    b.x = Math.min(BOSS_BACK, b.x + BOSS_PULL * DT);
+    b.y += Math.max(-200 * DT, Math.min(200 * DT, to - b.y));
+    b.vy = 0;
+    if (b.x >= BOSS_BACK && (b.wait -= DT) <= 0) charge(BOSS_BACK, b.y);
+    return;
+  }
+  b.x -= (b.vx - wind() * byStorm(DRIFT)) * DT;
+  b.t += DT;
+  b.y = b.base + BOSS_SWING * Math.sin(b.w * b.t);
+  b.vy = BOSS_SWING * b.w * Math.cos(b.w * b.t);
+  if (b.x < BOSS_GONE) { charge(W + 30, kite.y); return; } // it got past: round again
+  const p = crossing(b);
+  if (!p) return;
+  if (!rising()) {
+    if (b.vy < 0) { state = 'over'; hit = p; frozen = 0.5; }
+    return;
+  }
+  bossCuts++; b.taken++;
+  if (--b.hearts) {
+    b.phase = 'back'; b.wait = BOSS_REST;
+    say(`${b.hearts} more to go`, 1.2, p);
+    return;
+  }
+  b.cut = true; breakString(b, p); rivals.push(b); // beaten: it falls like any other
+  boss = null; bosses++; bossNext += BOSS_EVERY; score += BOSS_POINTS;
+  spawnIn = Math.max(spawnIn, 2.5); // a moment to enjoy it
+  say('Boss beaten!', 2.4, p, `+${BOSS_POINTS}`); shout.party = true;
 }
 
 function makeRival() {
@@ -406,10 +460,10 @@ function step() {
     state = 'over'; hit = { x: kite.x, y: kite.y, burst: true }; frozen = 0.5; return;
   }
 
-  spawnIn -= DT;
-  if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed) * (1 - NOTCH_GAP * notches()); }
+  if (!bossDue()) spawnIn -= DT;
+  if (spawnIn <= 0 && !bossDue()) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed) * (1 - NOTCH_GAP * notches()); }
 
-  if (cuts >= goldAt) { rivals.push(makeGold()); goldAt += goldGap(); say('Golden kite! Worth 5', 2); }
+  if (cuts >= goldAt && !bossDue()) { rivals.push(makeGold()); goldAt += goldGap(); say('Golden kite! Worth 5', 2); }
 
   const drift = wind() * byStorm(DRIFT);
   for (const r of rivals) {
@@ -425,13 +479,14 @@ function step() {
     if (p) {
       if (rising()) {
         r.cut = true; breakString(r, p); cuts++; score += r.gold ? GOLD_POINTS : 1;
-        if (r.gold) { golds++; say('Golden kite cut! +5', 1.8, p); }
+        if (r.gold) { golds++; say('Golden kite cut! +5', 1.8, p, '+5'); }
         if (score <= NOTED_CUTS) note = { ...p, left: NOTE_SECONDS };
       }
       else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
     }
   }
   rivals = rivals.filter(r => r.x > -RIVAL_REEL - 20 && r.y < H + 40);
+  stepBoss();
 }
 
 // A kite with no string left to hold it spins as it drops.
@@ -1343,6 +1398,11 @@ function drawWind() {
 
 // Notice that the wind is about to turn. Drawn behind the kites, so it never covers one.
 function drawWarning() {
+  if (state === 'play' && boss?.phase === 'warn') {
+    text('BOSS KITE!', 195, calm.matches ? 36 : 36 + 3 * Math.sin(air * 10), '#ff8a80');
+    drawHearts(W / 2, 222, boss.hearts, boss.max);
+    text(`Cut it ${boss.max} times`, 255, 17);
+  }
   const next = state === 'play' && turning();
   if (!next) return;
   const words = windTime < 0 ? 'Wind coming' : 'Wind turning';
@@ -1378,10 +1438,70 @@ function drawGolden(k, angle, phase) {
   ctx.restore();
 }
 
+// The boss: far bigger than a rival, horned, with a face and two long tails. Its paper takes the
+// same red and grey as its string.
+function drawBoss(k, color, angle, phase) {
+  ctx.save();
+  ctx.translate(k.x, k.y);
+  ctx.lineCap = ctx.lineJoin = 'round';
+  const flap = calm.matches ? 0 : clock * 6 + phase;
+  for (const side of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(side * 9, 22);
+    for (let i = 1; i <= 9; i++) ctx.lineTo(side * (9 + i * 1.6) + 4 * Math.sin(flap - i * 0.7 + side), 22 + i * 7);
+    ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = '#c56ae8'; ctx.lineWidth = 3; ctx.stroke();
+  }
+  ctx.rotate(angle);
+  const shape = points => { ctx.beginPath(); points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); };
+  shape([[0, -26], [13, -23], [30, -37], [28, -9], [35, 4], [12, 17], [0, 35], [-12, 17], [-35, 4], [-28, -9], [-30, -37], [-13, -23]]);
+  ctx.closePath();
+  ctx.strokeStyle = INK; ctx.lineWidth = 7; ctx.stroke(); ctx.fillStyle = color; ctx.fill();
+  ctx.strokeStyle = '#c56ae8'; ctx.lineWidth = 3; ctx.stroke();
+  for (const side of [-1, 1]) { // a scowl
+    shape([[side * 4, -5], [side * 20, -14], [side * 17, -2]]); ctx.closePath();
+    ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke(); ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.beginPath(); ctx.arc(side * 13, -6, 2.5, 0, Math.PI * 2); ctx.fillStyle = INK; ctx.fill();
+  }
+  shape([[-13, 6], [-8, 12], [-4, 8], [0, 13], [4, 8], [8, 12], [13, 6]]);
+  ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.restore();
+}
+function drawHearts(x, y, left, max) {
+  for (let i = 0; i < max; i++) {
+    const cx = x + (i - (max - 1) / 2) * 21;
+    ctx.beginPath(); ctx.moveTo(cx, y + 8);
+    ctx.bezierCurveTo(cx - 15, y - 2, cx - 7, y - 13, cx, y - 4);
+    ctx.bezierCurveTo(cx + 7, y - 13, cx + 15, y - 2, cx, y + 8);
+    ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.fillStyle = i < left ? '#ff4d6d' : '#4a4560'; ctx.fill();
+  }
+}
+// Under every string and kite: the boss's hearts, and the paper that rains when it is beaten.
+function drawBossNews() {
+  if (state === 'play' && shout?.party && !calm.matches) {
+    const age = shout.total - shout.left;
+    ctx.globalAlpha = Math.min(1, shout.left / 0.5);
+    for (let i = 0; i < 48; i++) {
+      const x = view.left + (i * 97 % 100 + 0.5) / 100 * (view.right - view.left) + 9 * Math.sin(5 * age + i);
+      const y = view.top - 20 + age * (170 + i % 5 * 45) - i % 7 * 18;
+      ctx.fillStyle = ['#ffd23f', '#ff5a4f', '#4fc3f7', '#c56ae8', '#8be28b'][i % 5];
+      ctx.save(); ctx.translate(x, y); ctx.rotate(age * 6 + i); ctx.fillRect(-4, -2.5, 8, 5); ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+  if (!boss || boss.phase === 'warn') return;
+  const half = 10.5 * boss.max + 4;
+  let x = Math.max(view.left + half, Math.min(view.right - half, boss.x)), y = boss.y - 55;
+  if (y < 118) { // high up: beside it, on the side away from its string, and not in its tails
+    x = boss.x - 40 - 2 * half > view.left ? boss.x - 40 - half : Math.min(view.right - half, boss.x + 40 + half);
+    y = Math.max(112, boss.y);
+  }
+  drawHearts(x, y, boss.hearts, boss.max);
+}
+
 // News of it, under the roof line; where it was cut, its points rise and stars fly.
 function drawGoldNews() {
   if (!shout || state !== 'play') return;
-  const { words, total, left, at } = shout, age = total - left;
+  const { words, total, left, at, points } = shout, age = total - left;
   ctx.save();
   if (!calm.matches) ctx.globalAlpha = Math.max(0, Math.min(1, age / 0.1, left / 0.3));
   if (at) {
@@ -1390,7 +1510,7 @@ function drawGoldNews() {
       sparkle(at.x + d * Math.cos(a), at.y + d * Math.sin(a), 10 * (1 - age));
     }
     const x = Math.max(view.left + 30, Math.min(view.right - 30, at.x));
-    text('+5', Math.max(120, at.y - 16) - (calm.matches ? 0 : 30 * Math.min(1, age)), 34, '#ffb300', x);
+    if (points) text(points, Math.max(120, at.y - 16) - (calm.matches ? 0 : 30 * Math.min(1, age)), 34, '#ffb300', x);
   }
   text(words, unlocked ? 566 : 540, 20); // below a new tail's line, when both show
   ctx.restore();
@@ -1587,6 +1707,7 @@ function draw() {
   drawCrashLine(); // under every string and kite
   drawCracker();
   if (state === 'play') drawLesson(); // under every string and kite
+  drawBossNews();
 
   const loose = k => string(k, { x: k.x - 14, y: k.y + 42 }, 7, '#d8d8e0', 1, calm.matches ? 0 : undefined);
   for (const d of dropped) {
@@ -1601,8 +1722,15 @@ function draw() {
     if (r.cut && r.tied) trace(trail(r, p), '#c9d0da', 1.5);
     else if (r.cut) loose(p);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
-    if (r.gold) drawGolden(p, r.cut ? p.angle : tilt(r.vy) + 0.12 * Math.sin(clock * 7), r.w * 4);
+    if (r.max) drawBoss(p, color, r.cut ? p.angle : tilt(r.vy) / 2, 0); // the beaten boss
+    else if (r.gold) drawGolden(p, r.cut ? p.angle : tilt(r.vy) + 0.12 * Math.sin(clock * 7), r.w * 4);
     else drawKite(p, color, r.cut ? p.angle : tilt(r.vy), r.w * 4);
+  }
+  if (boss && boss.phase !== 'warn') { // dim while it pulls back: it can do no harm then
+    const color = boss.phase === 'back' ? '#8a8a9c' : boss.vy < 0 ? '#ff5a4f' : '#c9d0da';
+    ctx.globalAlpha = visibility(boss);
+    string(anchorOf(boss), boss, sagOf(boss.vy), color, 3.5);
+    drawBoss(boss, color, tilt(boss.vy) / 2, 0);
   }
   ctx.globalAlpha = 1;
   const up = state !== 'over' && rising();
@@ -1732,12 +1860,13 @@ function wake(e) {
   if (!document.hidden && audio.state !== 'running') audio.resume().catch(() => {});
 }
 
-const heard = { score: 0, state: 'ready', beaten: false, golds: 0 };
+const heard = { score: 0, state: 'ready', beaten: false, golds: 0, bosses: 0, bossCuts: 0 };
 function listen() {
-  if (score > heard.score) play(golds > heard.golds ? 'gold' : 'cut');
+  if (score > heard.score) play(golds > heard.golds || bosses > heard.bosses ? 'gold' : 'cut');
+  else if (bossCuts > heard.bossCuts) play('cut');
   if (state === 'over' && heard.state !== 'over' && hit) play('lost');
   if (beaten && !heard.beaten) play('best');
-  Object.assign(heard, { score, state, beaten, golds });
+  Object.assign(heard, { score, state, beaten, golds, bosses, bossCuts });
 }
 
 const muteButton = document.getElementById('mute');
