@@ -824,7 +824,7 @@ const assert = require('assert');
         }
         paths = [...next.values()]
           .sort((a, b) => b.score - a.score || Math.abs(a.kite.y - 300) - Math.abs(b.kite.y - 300))
-          .slice(0, 40);
+          .slice(0, window.beam || 40); // too few can miss a way through, never invent one
         if (!paths.length) return false;
       }
       window.most = paths[0].score; // the best any surviving line of play reached
@@ -864,10 +864,10 @@ const assert = require('assert');
       let rolls = 0; Math.random = () => (rolls++, 0.9);
       reset(); state = 'play'; score = n; storm = level; windTime = GUST_SECONDS / 2; spawnIn = 0; held = false;
       step();
-      const made = rolls, vx = rivals[0].vx, from = rivals[0].x, gravity = kite.vy / DT, x = kite.x;
+      const made = rolls, moved = rivals[0].vx, vx = moved / quicken(), from = rivals[0].x, gravity = kite.vy / DT, x = kite.x;
       step();
       Math.random = random;
-      return { rolls: made, vx, gravity, x, drift: (from - rivals[0].x) / DT - vx };
+      return { rolls: made, vx, gravity, x, drift: (from - rivals[0].x) / DT - moved };
     };
     const out = { calm: [at(0, 0), at(49, 0)], from50: at(70, 1), from100: at(130, 2) };
     // How it arrives: nothing at 49, then over five seconds from 50, and again from 100.
@@ -921,7 +921,7 @@ const assert = require('assert');
     for (let n = 1; n <= 40; n++) {
       for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
         reset(); reseed(n * 7919); state = 'play'; score = 150; storm = 2; windTime = n % 24 / 2; elapsed = 120; spawnIn = 1e9;
-        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * 1.3;
+        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * 1.3 * quicken();
         rivals.push(r); kite.x = homeX(); kite.y = y; kite.vy = vy;
         if (!survives(8)) stuck.push({ n, y, vy });
       }
@@ -1096,13 +1096,29 @@ const assert = require('assert');
     return stuck;
   }), [], 'whole games through the ramp and cap have a way through');
 
+  // From 20, rivals fly faster: 10% more by each of 40, 60 and 80. Nothing else about them changes.
+  const quickened = await page.evaluate(() => {
+    const dice = Math.random;
+    const at = n => {
+      let rolls = 0; Math.random = () => (rolls++, 0.5);
+      reset(); state = 'play'; score = n; storm = 0; elapsed = 130; spawnIn = 0; step();
+      const ordinary = rivals[0], wait = spawnIn, used = rolls;
+      reset(); state = 'play'; score = n; storm = 0; elapsed = 130; spawnIn = 1e9; cuts = 5; step();
+      return [ordinary.vx / (1 + 0.01 * notches()), wait / (1 - 0.02 * notches()), used, rivals[0].vx];
+    };
+    const made = [0, 19, 20, 30, 40, 60, 80, 100, 500].map(at); Math.random = dice;
+    const [vx, wait, used, gold] = made[0];
+    return made.map(m => [+(m[0] / vx).toFixed(3), +(m[3] / gold).toFixed(3), +(m[1] / wait).toFixed(3), m[2] - used]);
+  });
+  assert.deepStrictEqual(quickened, [1, 1, 1, 1.05, 1.1, 1.2, 1.3, 1.3, 1.3].map((f, i) => [f, f, 1, i > 4 ? 1 : 0]), 'ordinary and golden alike, with the same gaps and dice'); // the wind from 50 has its own roll
+
   // Beyond 100: shorter gaps and quicker rivals in small notches, up to 1600 and no further.
   const beyond = await page.evaluate(() => {
     const dice = Math.random;
     const at = n => { // one spawn at this score, on fixed dice
       let rolls = 0; Math.random = () => (rolls++, 0.5);
       reset(); state = 'play'; score = n; storm = 2; windTime = 0; elapsed = 130; spawnIn = 0; step();
-      return [notches(), spawnIn, rivals[0].vx, rolls];
+      return [notches(), spawnIn, rivals[0].vx / quicken(), rolls];
     };
     const scores = [0, 99, 100, 149, 150, 153, 199, 200, 299, 300, 349, 350, 1599, 1600, 5000];
     const made = scores.map(at); Math.random = dice;
@@ -1117,9 +1133,10 @@ const assert = require('assert');
   // shortest and every rival at its fastest or slowest.
   assert.deepStrictEqual(await page.evaluate(() => {
     const stuck = [], make = makeRival, one = step;
+    window.beam = 150; // this dense, 40 lines of play can all run into the same trap
     for (const worst of [false, true]) {
       if (worst) {
-        makeRival = () => { const r = make(); r.vx = 90 * speedFactor(elapsed) * (1 + 0.01 * notches()) * (Math.random() < 0.5 ? 0.7 : 1.3); return r; };
+        makeRival = () => { const r = make(); r.vx = 90 * speedFactor(elapsed) * (1 + 0.01 * notches()) * quicken() * (Math.random() < 0.5 ? 0.7 : 1.3); return r; };
         step = () => { one(); spawnIn = Math.min(spawnIn, GAP_MIN * gapFactor(elapsed) * (1 - 0.02 * notches())); };
       }
       for (let n = 1; n <= (worst ? 8 : 16); n++) {
@@ -1127,7 +1144,7 @@ const assert = require('assert');
         if (!survives(60)) stuck.push({ worst, n });
       }
     }
-    makeRival = make; step = one;
+    makeRival = make; step = one; window.beam = 0;
     return stuck;
   }), [], 'the top difficulty can still be survived');
 
@@ -1137,7 +1154,7 @@ const assert = require('assert');
     for (const [n, level] of [[20, 0], [50, 1], [150, 2], [1600, 2]]) for (const cy of CRACK_Y.concat(300)) {
       for (const later of [-60, 0, 60, 120, 200, 280]) for (const y of [90, 200, 300, 400, 480]) {
         reset(); reseed(++tried); state = 'play'; score = n; storm = level; windTime = tried % 24 / 2; elapsed = 130; spawnIn = 1e9;
-        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * (1 + 0.01 * notches()) * (level ? 1.3 : 1); r.x += later; rivals.push(r);
+        const r = makeRival(); r.vx = 90 * speedFactor(RAMP_END) * (1 + 0.01 * notches()) * quicken() * (level ? 1.3 : 1); r.x += later; rivals.push(r);
         kite.x = homeX(); kite.y = y; kite.vy = [-220, 0, 220][tried % 3];
         cracker = { x: KITE_X + wind(windTime + CRACK_WARN) * byStorm(REACH), y: cy, age: 0 };
         if (!survives(5)) stuck.push({ n, cy, later, y, vy: kite.vy });
