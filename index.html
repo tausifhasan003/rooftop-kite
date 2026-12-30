@@ -123,7 +123,7 @@ function reset() {
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; unlocked = null;
   cuts = golds = goldsCame = 0; goldAt = GOLD_FIRST; shout = null;
-  cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll();
+  cracker = null; fuse = 0; fuseDue = 0.7 + 0.6 * crackRoll(); blast = lit = null;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
   settle(); // upright again at once
@@ -149,6 +149,7 @@ function makeGold() {
 const CRACK_FROM = 20, CRACK_FULL = 80, CRACK_EVERY = [20, 7]; // seconds between them at 20, and from 80
 const CRACK_WARN = 1.2, CRACK_BANG = 0.35, CRACK_R = 48;
 const CRACK_Y = [225, 390]; // where a burst may be centred
+let blast = null, lit = null; // the burst on show { x, y, age, turn } and the firecracker it came from: looks only
 let cracker, fuse, fuseDue; // the one in the air: { x, y, age }, and how near the next one is
 let crackSeed = 1 + Math.floor(Math.random() * 2147483646);
 const crackRoll = () => (crackSeed = crackSeed * 16807 % 2147483647) / 2147483647;
@@ -1199,39 +1200,90 @@ function drawGoldNews() {
   ctx.restore();
 }
 
-// A firecracker: first the ring it will fill, with the time left running round it, then the bang.
-function drawRocket(x, y, age) {
-  const u = age / CRACK_WARN, at = ROOF + (y - ROOF) * (1 - (1 - u) ** 2); // up from the rooftops, slowing
-  line(x, at + 22, x, at + 6, '#ffd9a0');
-  blob('#e0523f', () => ctx.ellipse(x, at, 3, 7, 0, 0, Math.PI * 2));
-}
-function drawSparks(x, y, bang) { // a jagged flash, orange round a pale heart
-  const out = 0.6 + 0.4 * Math.min(1, bang / 0.15);
-  for (const [share, color] of [[1, '#ff8c2e'], [0.55, '#fff3c0']]) {
-    ctx.beginPath();
-    for (let i = 0; i < 20; i++) {
-      const a = i * Math.PI / 10, far = CRACK_R * out * share * (i % 2 ? 0.55 : 1);
-      ctx.lineTo(x + far * Math.cos(a), y + far * Math.sin(a));
-    }
-    ctx.closePath(); ctx.fillStyle = color; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
+// A firecracker: a rocket climbs to a ring that fills as the time runs out, then it bursts.
+// Its flash and sparks never leave that ring. The sparks and smoke last a moment longer than
+// the danger, in looks only; the burst itself is timed by stepCracker above.
+const BLAST_SECONDS = 1.1, BLAST_HOLD = 0.2; // the second: how far they get while a death is shown
+const SPARKS = ['#ff8c2e', '#ff5fa2', '#7ee787', '#c792ff', '#ffffff']; // none my kite's yellow or blue
+const rocketY = (y, age) => ROOF + (y - ROOF) * (1 - (1 - Math.min(1, age / CRACK_WARN)) ** 2); // slowing
+const circle = (x, y, r, color) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill(); };
+
+function drawTrail(x, y, age) { // smoke left behind the rocket, thinning away
+  for (let i = 1; i <= 14; i++) {
+    const then = Math.min(age, CRACK_WARN) - i * 0.045, old = age - then;
+    if (then >= 0 && old < 0.6) circle(x + Math.sin(i * 2.4) * old * 9, rocketY(y, then) + 14, 2.5 + old * 9, `rgba(205, 205, 222, ${0.45 * (1 - old / 0.6)})`);
   }
 }
+function drawRocket(x, y, age) {
+  const at = rocketY(y, age);
+  line(x, at + 5, x, at + 17, '#d9a35c'); // its stick
+  blob('#e0523f', () => ctx.rect(x - 3, at - 7, 6, 13));
+  blob('#fff3c0', () => { ctx.moveTo(x - 4, at - 7); ctx.lineTo(x, at - 14); ctx.lineTo(x + 4, at - 7); ctx.closePath(); });
+  const spit = Math.abs(Math.sin(age * 41)); // the fuse, flickering
+  circle(x + Math.sin(age * 67) * 1.5, at + 19, 2 + 3 * spit, Math.floor(age * 24) % 2 ? '#ffffff' : '#ff8c2e');
+}
+// Sparks fly out fast, then sag under their own weight, held inside the ring.
+function drawSparks({ x, y, age, turn }) {
+  const out = 1 - (1 - Math.min(1, age / 0.22)) ** 3, drop = 26 * age * age;
+  ctx.save();
+  ctx.globalAlpha = age < CRACK_BANG ? 1 : Math.max(0, 1 - (age - CRACK_BANG) / (BLAST_SECONDS - CRACK_BANG - 0.1));
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 30; i++) {
+    const a = turn + i * 2.4, reach = CRACK_R * (0.35 + 0.57 * (i * 7 % 10) / 9);
+    const along = share => {
+      const dx = reach * out * share * Math.cos(a), dy = reach * out * share * Math.sin(a) + drop * share;
+      const hold = Math.min(1, (CRACK_R - 3) / (Math.hypot(dx, dy) || 1));
+      return [x + dx * hold, y + dy * hold];
+    };
+    ctx.beginPath(); ctx.moveTo(...along(0.7)); ctx.lineTo(...along(1));
+    ctx.strokeStyle = SPARKS[i % SPARKS.length]; ctx.lineWidth = i % 3 ? 2.5 : 3.5; ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawBlast() {
+  if (!blast) return;
+  const { x, y, age } = blast, t = (age - 0.2) / (BLAST_SECONDS - 0.2);
+  if (t > 0) for (const [dx, dy] of [[-14, 4], [12, -8], [2, 12], [-6, -12], [15, 8]]) { // smoke
+    circle(x + dx * (1 + 0.3 * t), y + dy - 7 * t, 8 + 9 * t, `rgba(190, 190, 208, ${0.35 * (1 - t)})`);
+  }
+  drawSparks(blast);
+  if (age < 0.1) circle(x, y, CRACK_R - 1, `rgba(255, 244, 196, ${Math.min(1, (0.1 - age) / 0.06)})`); // the flash
+}
+function drawGlow() { // the rooftops below light up for a moment
+  if (!blast || calm.matches || blast.age >= 0.5) return;
+  const light = ctx.createRadialGradient(blast.x, ROOF, 10, blast.x, ROOF, 150);
+  light.addColorStop(0, `rgba(255, 170, 90, ${0.4 * (1 - blast.age / 0.5)})`); light.addColorStop(1, 'rgba(255, 170, 90, 0)');
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = light; ctx.fillRect(blast.x - 150, ROOF - 150, 300, 300); ctx.restore();
+}
 function drawCracker() {
+  if (blast && !calm.matches) { drawTrail(blast.x, blast.y, CRACK_WARN + blast.age); drawBlast(); }
   if (!cracker) return;
   const { x, y, age } = cracker, bang = age - CRACK_WARN;
+  const ring = () => { ctx.beginPath(); ctx.arc(x, y, CRACK_R, 0, Math.PI * 2); };
   ctx.save();
-  ctx.beginPath(); ctx.arc(x, y, CRACK_R, 0, Math.PI * 2);
-  ctx.fillStyle = bang < 0 ? 'rgba(255, 110, 30, 0.22)' : 'rgba(255, 120, 30, 0.6)'; ctx.fill();
-  if (bang < 0) ctx.setLineDash([9, 6]);
-  outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx));
-  ctx.setLineDash([]);
   if (bang < 0) {
-    ctx.beginPath(); ctx.arc(x, y, CRACK_R - 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * age / CRACK_WARN);
-    outlined('#ffffff', 3);
+    circle(x, y, CRACK_R, 'rgba(255, 110, 30, 0.12)');
+    ctx.save(); ring(); ctx.clip(); // fills from the bottom: full when it bursts
+    ctx.fillStyle = 'rgba(255, 120, 30, 0.45)'; ctx.fillRect(x - CRACK_R, y + CRACK_R - 2 * CRACK_R * age / CRACK_WARN, 2 * CRACK_R, 2 * CRACK_R);
+    ctx.restore();
+    ring(); ctx.setLineDash([9, 6]); outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx)); ctx.setLineDash([]);
     text('Firecracker!', y - CRACK_R - 9, 15, '#fff', x);
-    if (!calm.matches) drawRocket(x, y, age);
-  } else if (!calm.matches) drawSparks(x, y, bang);
+    if (!calm.matches) { drawTrail(x, y, age); drawRocket(x, y, age); }
+  } else { // deadly: the edge stays drawn
+    ring(); outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx));
+    if (calm.matches) { circle(x, y, CRACK_R, 'rgba(255, 120, 30, 0.35)'); drawSparks({ x, y, age: 0.3, turn: 0 }); } // still, no flash
+  }
   ctx.restore();
+}
+// Called each frame: a burst has begun, or the last one's sparks and smoke move on.
+function animateBlast(dt) {
+  if (cracker && cracker.age >= CRACK_WARN && cracker !== lit) {
+    lit = cracker; blast = { x: cracker.x, y: cracker.y, age: 0, turn: flair(0, 6.3) };
+  } else if (blast) {
+    const caughtMe = frozen && hit && hit.burst; // its own pause holds them; no other winds them back
+    blast.age = caughtMe ? Math.min(blast.age + dt, BLAST_HOLD) : blast.age + dt;
+    if (blast.age >= BLAST_SECONDS) blast = null;
+  }
 }
 
 // The run ends when my kite's middle passes ROOF. A dashed line at that height fades in as it nears.
@@ -1283,6 +1335,7 @@ function draw() {
   drawWind();
   drawRooftops();
   drawSides();
+  drawGlow();
 
   const cutLoose = state === 'over' && hit && !frozen;
   drawRoof(); drawFlyer(); // before every string, so only the fists hide any
@@ -1488,6 +1541,7 @@ function frame(now) {
   keepBest();
   listen();
   animateFlyer(dt);
+  animateBlast(dt);
   if (note && (note.left -= dt) <= 0) note = null;
   if (unlocked && (unlocked.left -= dt) <= 0) unlocked = null;
   if (shout && (shout.left -= dt) <= 0) shout = null;

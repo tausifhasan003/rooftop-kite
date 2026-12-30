@@ -575,18 +575,72 @@ const assert = require('assert');
   assert.deepStrictEqual(crack.dodged, [['play', null], ['play', null]], 'rise or fall out of it');
   assert(crack.highest - 66 > 150 && crack.lowest + 66 < 500, `the top of the sky is never touched: ${crackTold}`);
   assert(crack.drift < 6 && !crack.cleared[0] && !crack.cleared[1], `aimed for the wind, cleared on restart: ${crackTold}`);
-  const show = () => night.evaluate(() => {
-    reset(); state = 'play'; let rockets = 0, sparks = 0, rings = 0;
-    const r = drawRocket, s = drawSparks, dash = ctx.setLineDash;
-    drawRocket = (...a) => { rockets++; r(...a); }; drawSparks = (...a) => { sparks++; s(...a); };
-    ctx.setLineDash = function (d) { if (d.length) rings++; dash.call(this, d); };
-    for (const age of [0.3, 1.0, CRACK_WARN + 0.1]) { cracker = { x: 200, y: 300, age }; drawCracker(); }
-    drawRocket = r; drawSparks = s; ctx.setLineDash = dash; reset();
-    return [rings, rockets, sparks];
+  // What it looks like. Each part is painted alone on a clear canvas and read back.
+  const looks = () => night.evaluate(() => {
+    frame = () => {};
+    const X = 180, Y = 300, R = CRACK_R;
+    const paint = what => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); what(); return ctx.getImageData(0, 0, W, H).data; };
+    const scan = (data, see) => { for (let i = 0; i < data.length; i += 4) if (data[i + 3]) see(Math.hypot(i / 4 % W - X, Math.floor(i / 4 / W) - Y), data[i + 3], data[i] + data[i + 1] + data[i + 2], Math.floor(i / 4 / W)); };
+    const farthest = data => { let most = 0; scan(data, (d, a) => { if (a > 30) most = Math.max(most, d); }); return most; };
+    const full = data => { let n = 0; scan(data, (d, a) => { if (d < R - 3 && a > 80) n++; }); return n / (Math.PI * (R - 3) ** 2); };
+    const light = data => { let sum = 0, n = 0; scan(data, (d, a, rgb) => { if (d < R - 8) { sum += rgb / 3 * a / 255; n++; } }); return n ? sum / (Math.PI * (R - 8) ** 2) : 0; };
+    const painted = data => { let n = 0, top = H, bottom = 0; scan(data, (d, a, rgb, y) => { n++; top = Math.min(top, y); bottom = Math.max(bottom, y); }); return { n, top, bottom }; };
+    const out = {};
+    reset(); state = 'play';
+    // The ring fills as the time runs out.
+    out.filling = [0.1, 0.45, 0.8, 1.18].map(age => { cracker = { x: X, y: Y, age }; return full(paint(drawCracker)); });
+    // The rocket climbs from the rooftops, smoke behind it that thins away.
+    out.rocket = [0.1, 0.5].map(age => painted(paint(() => drawRocket(X, Y, age))));
+    out.trail = [painted(paint(() => drawTrail(X, Y, 0.5))).n, painted(paint(() => drawTrail(X, Y, CRACK_WARN + 0.7))).n];
+    // The burst: nothing of it leaves the ring, whichever way it is turned.
+    cracker = null; let most = 0;
+    const at = (age, turn = 1) => { blast = { x: X, y: Y, age, turn }; return paint(drawBlast); };
+    for (let age = 0; age < BLAST_SECONDS; age += 0.04) for (let turn = 0; turn < 6.3; turn += 0.7) most = Math.max(most, farthest(at(age, turn)));
+    out.farthest = most;
+    out.flash = [light(at(0.01)), light(at(0.2))];
+    const used = new Set(), stroke = ctx.stroke, fill = ctx.fill;
+    ctx.stroke = function () { used.add(ctx.strokeStyle); stroke.apply(this, arguments); };
+    ctx.fill = function () { used.add(ctx.fillStyle); fill.apply(this, arguments); };
+    for (const age of [0.01, 0.2, 0.7]) at(age);
+    ctx.stroke = stroke; ctx.fill = fill;
+    out.meaning = [...used].filter(c => c === '#ffd23f' || c === '#4fc3f7');
+    out.colours = SPARKS.filter(c => used.has(c)).length;
+    out.glow = [0.1, 0.6].map(age => { blast = { x: X, y: Y, age, turn: 0 }; return paint(drawGlow)[((ROOF + 10) * W + X) * 4 + 3]; });
+    // It outlasts the danger by a moment, once per firecracker, and a restart clears it.
+    reset(); state = 'play'; cracker = { x: X, y: Y, age: CRACK_WARN + 0.01 };
+    let shown = 0; for (let i = 0; i < 300; i++) { animateBlast(1 / 100); if (blast) shown++; }
+    out.lasts = shown / 100;
+    cracker = { x: X, y: Y, age: CRACK_WARN + 0.01 }; animateBlast(0); const made = !!blast; reset(); out.cleared = [made, blast];
+    // Caught by it, the sparks wait out the pause; a rival's cut does not wind them back.
+    state = 'play'; cracker = { x: X, y: Y, age: CRACK_WARN }; animateBlast(0); state = 'over'; hit = { x: X, y: Y, burst: true }; frozen = 0.5;
+    for (let i = 0; i < 100; i++) animateBlast(1 / 100);
+    out.held = blast && blast.age;
+    blast.age = 0.6; hit = { x: X, y: Y }; animateBlast(0.01); out.kept = blast && blast.age;
+    reset();
+    // What reduced motion is shown.
+    cracker = { x: X, y: Y, age: CRACK_WARN + 0.05 }; blast = { x: X, y: Y, age: 0.01, turn: 1 }; state = 'play';
+    const one = paint(drawCracker); cracker.age = CRACK_WARN + 0.3; blast.age = 0.3; const two = paint(drawCracker);
+    out.still = one.every((v, i) => v === two[i]);
+    out.calmLight = light(one); out.calmGlow = painted(paint(drawGlow)).n;
+    let rockets = 0; const r = drawRocket, tr = drawTrail; drawRocket = drawTrail = () => rockets++;
+    cracker = { x: X, y: Y, age: 0.6 }; paint(drawCracker); drawRocket = r; drawTrail = tr;
+    out.rockets = rockets;
+    reset();
+    return out;
   });
-  assert.deepStrictEqual(await show(), [2, 2, 1], 'ring, rocket, then sparks');
+  const look = await looks(), shows = JSON.stringify(look), CRACK_REACH = 48;
+  assert(look.filling.every((v, i) => !i || v > look.filling[i - 1] + 0.1) && look.filling[0] < 0.2 && look.filling[3] > 0.9, `the ring fills up: ${shows}`);
+  assert(look.rocket[0].bottom > 480 && look.rocket[1].top < look.rocket[0].top - 60 && look.trail[0] > 100 && !look.trail[1], `a rocket climbs from the rooftops and its smoke fades: ${shows}`);
+  assert(look.farthest > CRACK_REACH - 8 && look.farthest <= CRACK_REACH + 1.5, `the burst fills the ring and stays in it: ${shows}`);
+  assert(look.flash[0] > 190 && look.flash[1] < 120, `one quick flash: ${shows}`);
+  assert(!look.meaning.length && look.colours >= 4, `coloured sparks, none in my kite's yellow or blue: ${shows}`);
+  assert(look.glow[0] > 30 && !look.glow[1], `the rooftops light up briefly: ${shows}`);
+  assert(look.lasts > 0.9 && look.lasts < 1.3 && look.cleared[0] && !look.cleared[1], `sparks and smoke last a moment: ${shows}`);
+  assert(Math.abs(look.held - 0.2) < 0.001 && look.kept > 0.6, `held through the pause: ${shows}`);
   await night.emulateMedia({ reducedMotion: 'reduce' });
-  assert.deepStrictEqual(await show(), [2, 0, 0], 'reduced motion: the ring and its countdown only');
+  const hushed = await looks();
+  assert(hushed.still && hushed.calmLight < 160 && !hushed.calmGlow && !hushed.rockets, `reduced motion: a still burst, no flash, glow or rocket: ${JSON.stringify(hushed)}`);
+  assert(hushed.filling[3] > 0.9 && hushed.filling[0] < 0.2, 'the ring still fills');
   await night.close();
 
   // While someone's best is under 10, words beside the kite say what its colour means.
