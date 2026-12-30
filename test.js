@@ -391,6 +391,86 @@ const assert = require('assert');
   await goals.evaluate(() => localStorage.removeItem('rooftop-kite-best'));
   await goals.close();
 
+  // The golden kite: when it comes, what it is worth, and what it says.
+  const gilt = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  gilt.on('pageerror', e => errors.push(e.message));
+  await gilt.goto('file://' + __dirname + '/index.html');
+  const rules = await gilt.evaluate(() => {
+    frame = () => {};
+    const dice = Math.random;
+    let used = 0;
+    const said = () => { const list = [], fill = ctx.fillText; ctx.fillText = function (s) { list.push(String(s)); fill.apply(this, arguments); }; draw(); ctx.fillText = fill; return list; };
+    const fresh = () => { reset(); state = 'play'; spawnIn = 1e9; held = false; kite.y = 300; kite.vy = -100; };
+    // Appears after the 5th cut, then every 12th, without a roll of the game's dice.
+    fresh();
+    const came = [];
+    Math.random = () => { used++; return dice(); };
+    for (let n = 0; n <= 42; n++) {
+      cuts = n; kite.y = 300; kite.vy = -100; step();
+      if (rivals.some(r => r.gold)) came.push(n);
+      rivals = [];
+    }
+    Math.random = dice;
+    fresh(); cuts = 4; step(); const early = rivals.length;
+    cuts = 5; step(); step(); const one = rivals.filter(r => r.gold).length, arrival = said().filter(s => /Golden/.test(s));
+    // Escaping costs nothing.
+    let gone = 0;
+    const meets = crossing; crossing = () => null; // nothing touches it
+    for (; rivals.length && gone < 3000; gone++) { kite.y = 300; kite.vy = 0; held = false; step(); }
+    crossing = meets;
+    const escaped = [rivals.length, score, state, gone < 3000];
+    // Cut by me: five points, one cut. An ordinary one: one point.
+    const meet = (gold, rise, theirs) => {
+      fresh(); held = rise; kite.y = 260; kite.vy = rise ? -100 : 100;
+      const r = { x: 100, base: 250, y: 250, vy: 0, vx: 60, amp: 40, w: 2, t: theirs ? Math.PI / 2 : 0, cut: false, gold };
+      rivals = [r]; step();
+      return [state, score, cuts, frozen > 0];
+    };
+    const outcomes = [meet(true, true, true), meet(false, true, true), meet(true, false, true)];
+    meet(true, true, false); const news = said().filter(s => /Golden|\+5/.test(s)); const after = [frozen, state];
+    state = 'over'; const quiet = said().filter(s => /Golden|^\+5/.test(s));
+    reset(); const cleared = [shout, cuts, goldAt];
+    // Its string warns like any other.
+    const strings = [false, true].map(rising => {
+      fresh(); const colours = [], cord = string;
+      rivals = [{ x: 250, base: 250, y: 250, vy: rising ? -50 : 50, vx: 0, amp: 0, w: 2, t: 0, cut: false, gold: true }];
+      string = (a, b, sag, color, ...rest) => { if (b === rivals[0]) colours.push(color); cord(a, b, sag, color, ...rest); };
+      draw(); string = cord; return colours[0];
+    });
+    // It looks nothing like my kite: bigger, rimmed and sparkling.
+    const painted = paint => { ctx.setTransform(3, 0, 0, 3, 0, 0); ctx.clearRect(0, 0, 100, 100); paint();
+      const d = ctx.getImageData(0, 0, 300, 300).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 40) n++; return n; };
+    const size = painted(() => drawGolden({ x: 50, y: 40 }, 0, 0)) / painted(() => drawKite({ x: 50, y: 40 }, '#ffd23f', 0, 0));
+    // It darts and hovers, always onward, and stays within the sky.
+    fresh(); cuts = 5; step(); goldAt = 1e9; const r = rivals[0], speeds = [], heights = [];
+    for (let i = 0; i < 600 && rivals.length; i++) { const x = r.x; kite.y = 300; kite.vy = 0; const keep = r.x; step(); speeds.push((keep - r.x) / DT); heights.push(r.y); r.cut = false; state = 'play'; hit = null; }
+    return { came, used, early, one, arrival, escaped, outcomes, news, after, quiet, cleared, strings, size,
+             speeds: [Math.min(...speeds), Math.max(...speeds)], heights: [Math.min(...heights), Math.max(...heights)] };
+  });
+  const goldSeen = JSON.stringify(rules);
+  assert.deepStrictEqual([rules.came, rules.used, rules.early, rules.one], [[5, 17, 29, 41], 0, 0, 1], `after 5 cuts, then every 12, apart from the game's dice: ${goldSeen}`);
+  assert.deepStrictEqual(rules.arrival, ['Golden kite! Worth 5'], 'announced as it arrives');
+  assert.deepStrictEqual(rules.escaped, [0, 0, 'play', true], 'no penalty if it gets away');
+  assert.deepStrictEqual(rules.outcomes, [['play', 5, 1, false], ['play', 1, 1, false], ['over', 0, 0, true]], `the same cutting rule, worth five: ${goldSeen}`);
+  assert.deepStrictEqual([rules.news, rules.after, rules.quiet, rules.cleared], [['+5', 'Golden kite cut! +5'], [0, 'play'], [], [null, 0, 5]], `celebrated without a pause: ${goldSeen}`);
+  assert.deepStrictEqual(rules.strings, ['#c9d0da', '#ff5a4f'], 'its string is grey when safe and red when rising');
+  assert(rules.size > 1.6, `clearly not my kite: ${rules.size}`);
+  assert(rules.speeds[0] > 15 && rules.speeds[1] < 120 && rules.speeds[1] > rules.speeds[0] * 2 && rules.heights[0] > 60 && rules.heights[1] < 480, `lively but bounded: ${goldSeen}`);
+  const fuss = () => gilt.evaluate(() => {
+    reset(); state = 'play'; const stars = [], star = sparkle, ys = [], fill = ctx.fillText;
+    sparkle = (...a) => { stars.push(1); star(...a); };
+    ctx.fillText = function (s, x, y) { if (s === '+5') ys.push(y); fill.apply(this, arguments); };
+    for (const age of [0.2, 0.6]) { shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1.8 - age, at: { x: 120, y: 300 } }; drawGoldNews(); }
+    sparkle = star; ctx.fillText = fill; reset();
+    return [stars.length, ys[0] - ys[1]];
+  });
+  const flashy = await fuss();
+  await gilt.emulateMedia({ reducedMotion: 'reduce' });
+  const plain = await fuss();
+  assert(flashy[0] >= 16 && flashy[1] > 5, `stars fly and +5 rises: ${flashy}`);
+  assert.deepStrictEqual(plain, [0, 0], 'reduced motion: the words only, holding still');
+  await gilt.close();
+
   // While someone's best is under 10, words beside the kite say what its colour means.
   const words = await browser.newPage({ viewport: { width: 390, height: 844 } });
   words.on('pageerror', e => errors.push(e.message));
@@ -607,10 +687,10 @@ const assert = require('assert');
     let seed;
     Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
     window.reseed = n => { seed = n; };
-    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime });
+    const snap = () => ({ kite: { ...kite }, rivals: rivals.map(r => ({ ...r })), score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds });
     const load = s => {
       kite = { ...s.kite }; rivals = s.rivals.map(r => ({ ...r }));
-      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime } = s); state = 'play'; frozen = 0;
+      ({ score, spawnIn, elapsed, seed, held, atTop, offFor, storm, windTime, cuts, goldAt, golds } = s); state = 'play'; frozen = 0;
     };
     window.survives = seconds => {
       let paths = [snap()];
@@ -628,6 +708,7 @@ const assert = require('assert');
           .slice(0, 40);
         if (!paths.length) return false;
       }
+      window.most = paths[0].score; // the best any surviving line of play reached
       return true;
     };
   });
@@ -890,6 +971,31 @@ const assert = require('assert');
     }
     return stuck;
   }), [], 'whole games through the ramp and cap have a way through');
+
+  // The golden kite, at every time it appears and in the strongest wind: never a trap, always catchable.
+  const golden = await page.evaluate(() => {
+    const stuck = [], missed = [];
+    let tried = 0;
+    for (const [time, level, at] of [[0, 0, 5], [20, 0, 17], [RAMP_END, 0, 29], [RAMP_END, 2, 41]]) {
+      for (let n = 0; n < 6; n++) for (const y of [90, 300, 470]) for (const vy of [-220, 0, 220]) {
+        reset(); reseed(n + 1); state = 'play'; elapsed = time; spawnIn = 1e9; storm = level; score = level ? 150 : at; windTime = n;
+        cuts = at; goldAt = at; step(); goldAt = 1e9;
+        const r = rivals[0]; r.t = n * 0.45; kite.x = homeX(); kite.y = y; kite.vy = vy;
+        const had = score; tried++;
+        if (!survives(9)) stuck.push({ time, level, n, y, vy }); else if (most < had + 5) missed.push({ time, level, n, y, vy });
+      }
+    }
+    // Beside a fast ordinary rival, arriving together or just behind.
+    for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (const lag of [0, 1]) {
+      reset(); reseed(a * 7 + b + 1); state = 'play'; elapsed = RAMP_END; spawnIn = 1e9; cuts = 5; goldAt = 5; step(); goldAt = 1e9;
+      rivals[0].t = a * 0.45;
+      const other = makeRival(); other.vx = 90 * speedFactor(RAMP_END); other.t = b; other.x += lag * 90; rivals.push(other); tried++;
+      if (!survives(10)) stuck.push({ a, b, lag });
+    }
+    return { tried, stuck: stuck.slice(0, 5), missed: missed.length, first: missed.slice(0, 5) };
+  });
+  assert.deepStrictEqual(golden.stuck, [], 'the golden kite can always be survived');
+  assert(golden.missed <= golden.tried * 0.02, `and caught: ${JSON.stringify(golden)}`);
 
   // Sky: sunset, night from 10, dawn from 25, fading; restart goes back to sunset.
   const sky = () => page.evaluate(() => skyAt);
@@ -1204,6 +1310,7 @@ const assert = require('assert');
       read('roof', () => { state = 'over'; kite.y = 520; });
       read('roof line and no reward yet', () => { state = 'over'; hit = null; best = 3; kite.y = 520; });
       read('all tails', () => { state = 'over'; hit = { x: 100, y: 600 }; best = 120; });
+      read('golden news', () => { state = 'play'; best = 100; score = 100; unlocked = { name: 'Grand tail', left: 1 }; shout = { words: 'Golden kite cut! +5', total: 1.8, left: 1, at: { x: 40, y: 130 } }; });
       read('new tail', () => { state = 'play'; best = 100; score = 100; unlocked = { name: 'Grand tail', left: 1 }; });
       for (const at of [-1, GUST_SECONDS - 1]) read(`wind warning at ${at}`, () => { state = 'play'; best = 60; score = 60; storm = 1; windTime = at; });
       // The same seeded game, played by the same rule of thumb.
@@ -1526,7 +1633,8 @@ const assert = require('assert');
     for (const v of wave) peak = Math.max(peak, Math.abs(v));
     return [name, { peak, seconds: score[0] }];
   })));
-  assert.deepStrictEqual(Object.keys(loud), ['cut', 'lost', 'best'], 'only these three sounds');
+  assert.deepStrictEqual(Object.keys(loud), ['cut', 'gold', 'lost', 'best'], 'only these four sounds');
+  assert(loud.gold.seconds > loud.cut.seconds * 2, 'the golden cut sounds bigger');
   for (const [name, { peak, seconds }] of Object.entries(loud)) assert(peak > 0.05 && peak < 0.2 && seconds <= 0.6, `${name} is short and soft: ${seconds} s, peak ${peak.toFixed(2)}`);
   await desk.close();
 

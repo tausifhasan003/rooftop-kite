@@ -105,9 +105,22 @@ function reset() {
   state = 'ready';
   kite = { x: KITE_X, y: 300, vy: 0 };
   rivals = []; score = 0; spawnIn = 0.3 + Math.random() * 0.9; hit = null; frozen = 0; elapsed = 0; skyAt = 0; atTop = 0; offFor = 0; beaten = false; note = null; dropped = []; unlocked = null;
+  cuts = golds = 0; goldAt = GOLD_FIRST; shout = null;
   storm = 0; windTime = -WARN_SECONDS; streakRun = 0;
   Object.assign(flyer, { cheer: 0, cuts: 0, crash: 0 });
   settle(); // upright again at once
+}
+
+// The golden kite: worth more, comes after a few cuts and then now and then. It bobs widely and
+// darts, then hovers. The same rule cuts it, and it takes none of the dice other rivals use.
+const GOLD_FIRST = 5, GOLD_EVERY = 12, GOLD_POINTS = 5; // counted in cuts, not points
+const GOLD_SURGE = 0.5, GOLD_DART = 2.4; // how much its speed swells, and how often
+let cuts, golds, goldAt; // rivals cut this run, golden ones among them, when the next one comes
+let shout;               // what is being said about it: { words, total, left, at }
+const say = (words, total, at) => { shout = { words, total, left: total, at }; };
+function makeGold() {
+  const base = [250, 180, 340][(goldAt - GOLD_FIRST) / GOLD_EVERY % 3];
+  return { x: W + 30, base, y: base, vy: 0, vx: 70 * speedFactor(elapsed), amp: 80, w: 2.2, t: 0, cut: false, gold: true };
 }
 
 function makeRival() {
@@ -229,9 +242,12 @@ function step() {
   spawnIn -= DT;
   if (spawnIn <= 0) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed); }
 
+  if (cuts >= goldAt) { rivals.push(makeGold()); goldAt += GOLD_EVERY; say('Golden kite! Worth 5', 2); }
+
   const drift = wind() * byStorm(DRIFT);
   for (const r of rivals) {
-    r.x -= (r.vx - drift) * DT; // the kite and its reel together
+    const surge = r.gold ? 1 + GOLD_SURGE * Math.sin(GOLD_DART * r.t) : 1;
+    r.x -= (r.vx * surge - drift) * DT; // the kite and its reel together
     if (r.cut) { tumble(r, DT); continue; }
     r.t += DT;
     r.y = r.base + r.amp * Math.sin(r.w * r.t);
@@ -240,7 +256,11 @@ function step() {
     // While strings are crossed: if I am rising I cut, even if the rival is too. Otherwise
     // a rising rival ends my run.
     if (p) {
-      if (rising()) { r.cut = true; breakString(r, p); score++; if (score <= NOTED_CUTS) note = { ...p, left: NOTE_SECONDS }; }
+      if (rising()) {
+        r.cut = true; breakString(r, p); cuts++; score += r.gold ? GOLD_POINTS : 1;
+        if (r.gold) { golds++; say('Golden kite cut! +5', 1.8, p); }
+        if (score <= NOTED_CUTS) note = { ...p, left: NOTE_SECONDS };
+      }
       else if (r.vy < 0) { state = 'over'; hit = p; frozen = 0.5; return; }
     }
   }
@@ -1048,6 +1068,51 @@ function drawWarning() {
 
 const visibility = r => Math.max(0, Math.min(1, (W + 14 - r.x) / 24, (r.x + 180) / 60));
 
+// The golden one: bigger, in shining gold with a pale rim, and twinkling. Its string still
+// turns red and grey like any other, or it could not warn you.
+function sparkle(x, y, size) {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4, d = i % 2 ? 0.3 * size : size;
+    ctx.lineTo(x + d * Math.cos(a), y + d * Math.sin(a));
+  }
+  ctx.closePath();
+  ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke(); ctx.fillStyle = '#fffbe6'; ctx.fill();
+}
+function drawGolden(k, angle, phase) {
+  ctx.save();
+  ctx.translate(k.x, k.y);
+  ctx.fillStyle = 'rgba(255, 214, 90, 0.3)'; ctx.beginPath(); ctx.arc(0, 0, 32, 0, Math.PI * 2); ctx.fill();
+  ctx.scale(1.25, 1.25);
+  ctx.save(); ctx.rotate(angle);
+  ctx.beginPath(); ctx.moveTo(0, -18); ctx.lineTo(14, 0); ctx.lineTo(0, 18); ctx.lineTo(-14, 0); ctx.closePath();
+  ctx.strokeStyle = '#fff3c0'; ctx.lineWidth = 6; ctx.stroke();
+  ctx.restore();
+  const shine = ctx.createLinearGradient(-12, -16, 12, 18); // bands of light across the paper
+  [[0, '#fff6c4'], [0.3, '#ffb300'], [0.5, '#fff1a8'], [0.7, '#e89400'], [1, '#d08400']].forEach(stop => shine.addColorStop(...stop));
+  drawKite({ x: 0, y: 0 }, shine, angle, phase);
+  [[-18, -14], [19, -6], [-13, 18]].forEach(([x, y], i) => sparkle(x, y, 3 + 3.5 * Math.max(0, Math.sin(clock * 5 + i * 2.1))));
+  ctx.restore();
+}
+
+// News of it, under the roof line; where it was cut, its points rise and stars fly.
+function drawGoldNews() {
+  if (!shout || state !== 'play') return;
+  const { words, total, left, at } = shout, age = total - left;
+  ctx.save();
+  if (!calm.matches) ctx.globalAlpha = Math.max(0, Math.min(1, age / 0.1, left / 0.3));
+  if (at) {
+    if (!calm.matches && age < 0.8) for (let i = 0; i < 10; i++) {
+      const a = i * Math.PI / 5, d = 16 + 90 * age;
+      sparkle(at.x + d * Math.cos(a), at.y + d * Math.sin(a), 10 * (1 - age));
+    }
+    const x = Math.max(view.left + 30, Math.min(view.right - 30, at.x));
+    text('+5', Math.max(120, at.y - 16) - (calm.matches ? 0 : 30 * Math.min(1, age)), 34, '#ffb300', x);
+  }
+  text(words, unlocked ? 566 : 540, 20); // below a new tail's line, when both show
+  ctx.restore();
+}
+
 // The run ends when my kite's middle passes ROOF. A dashed line at that height fades in as it nears.
 const LINE_FROM = 130, LINE_FULL = 50; // px above it
 function crashNear() {
@@ -1110,13 +1175,14 @@ function draw() {
   }
   for (const r of rivals) {
     // Red = rising (dangerous), grey = falling (safe), dim = cut.
-    const color = r.cut ? '#8a8a9c' : r.vy < 0 ? '#ff5a4f' : '#c9d0da';
+    const color = r.cut ? '#8a8a9c' : r.vy < 0 ? '#ff5a4f' : '#c9d0da'; // a golden kite's string too
     ctx.globalAlpha = visibility(r);
     const p = r.cut ? falling(r) : r;
     if (r.cut && r.tied) trace(trail(r, p), '#c9d0da', 1.5);
     else if (r.cut) loose(p);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
-    drawKite(p, color, r.cut ? p.angle : tilt(r.vy), r.w * 4);
+    if (r.gold) drawGolden(p, r.cut ? p.angle : tilt(r.vy) + 0.12 * Math.sin(clock * 7), r.w * 4);
+    else drawKite(p, color, r.cut ? p.angle : tilt(r.vy), r.w * 4);
   }
   ctx.globalAlpha = 1;
   const up = state !== 'over' && rising();
@@ -1149,6 +1215,7 @@ function draw() {
     for (const r of rivals) {
       const p = r.cut ? falling(r) : r;
       lines.push(...outline(p, r.cut ? p.angle : tilt(r.vy), r.cut ? null : anchorOf(r)));
+      if (r.gold) lines.push([p, p, 34]); // its halo and sparkles
       if (r.cut && r.tied) lines.push(...chain(trail(r, p)));
     }
     for (const d of dropped) lines.push(...chain(fallingPiece(d)));
@@ -1185,14 +1252,16 @@ function draw() {
     text(next ? `Next reward at ${next[0]}` : 'All tails unlocked', y + 88, 16);
   }
   drawUnlock();
+  drawGoldNews();
   ctx.restore();
 }
 
 // Sound, all made here: no files. Like the flyer, it only watches the game.
 const MUTE_KEY = 'rooftop-kite-muted', RATE = 22050;
-// Three short, soft effects and no music. Notes are [start s, Hz, length s, loudness, Hz to slide to].
+// Four short, soft effects and no music. Notes are [start s, Hz, length s, loudness, Hz to slide to].
 const SCORES = {
   cut: [0.22, [[0, 660, 0.1, 0.13, 880], [0.07, 880, 0.15, 0.11]]],
+  gold: [0.6, [[0, 784, 0.1, 0.12], [0.08, 988, 0.1, 0.12], [0.16, 1175, 0.12, 0.12], [0.26, 1568, 0.34, 0.12]]], // a rising run
   lost: [0.35, [[0, 330, 0.35, 0.16, 165]]],
   best: [0.6, [[0.18, 523.3, 0.14, 0.11], [0.27, 659.3, 0.14, 0.11], [0.36, 784, 0.24, 0.13]]], // after the cut
 };
@@ -1241,12 +1310,12 @@ function wake(e) {
   if (!document.hidden && audio.state !== 'running') audio.resume().catch(() => {});
 }
 
-const heard = { score: 0, state: 'ready', beaten: false };
+const heard = { score: 0, state: 'ready', beaten: false, golds: 0 };
 function listen() {
-  if (score > heard.score) play('cut');
+  if (score > heard.score) play(golds > heard.golds ? 'gold' : 'cut');
   if (state === 'over' && heard.state !== 'over' && hit) play('lost');
   if (beaten && !heard.beaten) play('best');
-  Object.assign(heard, { score, state, beaten });
+  Object.assign(heard, { score, state, beaten, golds });
 }
 
 const muteButton = document.getElementById('mute');
@@ -1297,6 +1366,7 @@ function frame(now) {
   animateFlyer(dt);
   if (note && (note.left -= dt) <= 0) note = null;
   if (unlocked && (unlocked.left -= dt) <= 0) unlocked = null;
+  if (shout && (shout.left -= dt) <= 0) shout = null;
   if (state === 'play') {
     for (const tip of TIPS) {
       if (tip.left !== null) tip.left -= dt;
