@@ -1318,19 +1318,32 @@ const SPARKS = ['#ff8c2e', '#ff5fa2', '#7ee787', '#c792ff', '#ffffff']; // none 
 const rocketY = (y, age) => ROOF + (y - ROOF) * (1 - (1 - Math.min(1, age / CRACK_WARN)) ** 2); // slowing
 const circle = (x, y, r, color) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill(); };
 
-function drawTrail(x, y, age) { // smoke left behind the rocket, thinning away
+// Each rocket takes off from a rooftop to one side or the other: looks only, it bursts where it always did.
+let flight = { of: null, from: 0 };
+function takeoff() { // how far to the side of its burst this one started
+  if (flight.of !== cracker) {
+    const from = (flair(0, 1) < 0.5 ? -1 : 1) * flair(60, 140);
+    flight = { of: cracker, from: Math.max(14, Math.min(W - 14, cracker.x + from)) - cracker.x };
+  }
+  return flight.from;
+}
+const rocketX = (x, age, from) => x + from * (1 - Math.min(1, age / CRACK_WARN)) ** 2; // in step with the climb: a straight line
+function drawTrail(x, y, age, from = 0) { // smoke left behind the rocket, thinning away
   for (let i = 1; i <= 14; i++) {
     const then = Math.min(age, CRACK_WARN) - i * 0.045, old = age - then;
-    if (then >= 0 && old < 0.6) circle(x + Math.sin(i * 2.4) * old * 9, rocketY(y, then) + 14, 2.5 + old * 9, `rgba(205, 205, 222, ${0.45 * (1 - old / 0.6)})`);
+    if (then >= 0 && old < 0.6) circle(rocketX(x, then, from) + Math.sin(i * 2.4) * old * 9, rocketY(y, then) + 14, 2.5 + old * 9, `rgba(205, 205, 222, ${0.45 * (1 - old / 0.6)})`);
   }
 }
-function drawRocket(x, y, age) {
-  const at = rocketY(y, age);
+function drawRocket(to, y, age, from = 0) {
+  const at = rocketY(y, age), x = rocketX(to, age, from);
+  ctx.save();
+  ctx.translate(x, at); ctx.rotate(Math.atan2(-from, ROOF - y)); ctx.translate(-x, -at); // nose first
   line(x, at + 5, x, at + 17, '#d9a35c'); // its stick
   blob('#e0523f', () => ctx.rect(x - 3, at - 7, 6, 13));
   blob('#fff3c0', () => { ctx.moveTo(x - 4, at - 7); ctx.lineTo(x, at - 14); ctx.lineTo(x + 4, at - 7); ctx.closePath(); });
   const spit = Math.abs(Math.sin(age * 41)); // the fuse, flickering
   circle(x + Math.sin(age * 67) * 1.5, at + 19, 2 + 3 * spit, Math.floor(age * 24) % 2 ? '#ffffff' : '#ff8c2e');
+  ctx.restore();
 }
 // Sparks fly out fast, then sag under their own weight, held inside the ring.
 function drawSparks({ x, y, age, turn }) {
@@ -1401,7 +1414,7 @@ function drawGlow() { // the rooftops all around light up for a moment
   ctx.restore();
 }
 function drawCracker() {
-  if (blast && !calm.matches) { drawTrail(blast.x, blast.y, CRACK_WARN + blast.age); drawBlast(); }
+  if (blast && !calm.matches) { drawTrail(blast.x, blast.y, CRACK_WARN + blast.age, blast.from); drawBlast(); }
   if (!cracker) return;
   const { x, y, age } = cracker, bang = age - CRACK_WARN;
   const ring = () => { ctx.beginPath(); ctx.arc(x, y, CRACK_R, 0, Math.PI * 2); };
@@ -1413,7 +1426,7 @@ function drawCracker() {
     ctx.restore();
     ring(); ctx.setLineDash([9, 6]); outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx)); ctx.setLineDash([]);
     text('Firecracker!', y - CRACK_R - 9, 15, '#fff', x);
-    if (!calm.matches) { drawTrail(x, y, age); drawRocket(x, y, age); }
+    if (!calm.matches) { const from = takeoff(); drawTrail(x, y, age, from); drawRocket(x, y, age, from); }
   } else { // deadly: the edge stays drawn
     ring(); outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx));
     if (calm.matches) { circle(x, y, CRACK_R, 'rgba(255, 120, 30, 0.35)'); drawSparks({ x, y, age: 0.3, turn: 0 }); } // still, no flash
@@ -1423,7 +1436,7 @@ function drawCracker() {
 // Called each frame: a burst has begun, or the last one's sparks and smoke move on.
 function animateBlast(dt) {
   if (cracker && cracker.age >= CRACK_WARN && cracker !== lit) {
-    lit = cracker; blast = { x: cracker.x, y: cracker.y, age: 0, turn: flair(0, 6.3) };
+    lit = cracker; blast = { x: cracker.x, y: cracker.y, age: 0, turn: flair(0, 6.3), from: takeoff() };
   } else if (blast) {
     const caughtMe = frozen && hit && hit.burst; // its own pause holds them; no other winds them back
     blast.age = caughtMe ? Math.min(blast.age + dt, BLAST_HOLD) : blast.age + dt;

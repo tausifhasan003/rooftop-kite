@@ -745,6 +745,29 @@ const assert = require('assert');
     reset(); out.cleared = soot.length;
     return out;
   });
+  // Each game differs: the gap, the height and the side the rocket comes from. The burst stays dodgeable.
+  const rolls = await night.evaluate(() => {
+    const game = () => {
+      reset(); state = 'play'; score = 20; spawnIn = 1e9;
+      const list = [];
+      let was = null, since = 0;
+      for (let i = 0; i < 120 * 90 && list.length < 3; i++) {
+        kite.y = 300; kite.vy = 0; held = false; stepCracker(DT); since += DT;
+        if (cracker && cracker !== was) { was = cracker; const before = [cracker.x, cracker.y]; drawCracker(); list.push({ gap: +since.toFixed(1), y: Math.round(cracker.y), from: Math.round(takeoff()), moved: cracker.x !== before[0] || cracker.y !== before[1] }); since = 0; }
+      }
+      return list;
+    };
+    const many = Array.from({ length: 40 }, () => game()).flat();
+    const paint = from => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); drawRocket(180, 300, 0.05, from); const d = ctx.getImageData(0, 0, W, H).data; let x = 0, n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 100) { x += (i - 3) / 4 % W; n++; } return x / n; };
+    const lands = from => { ctx.clearRect(0, 0, W, H); drawRocket(180, 300, CRACK_WARN, from); const d = ctx.getImageData(0, 0, W, H).data; let x = 0, n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 100) { x += (i - 3) / 4 % W; n++; } return x / n; };
+    const out = { gaps: new Set(many.map(m => m.gap)).size, heights: new Set(many.map(m => m.y)).size, froms: many.map(m => m.from), moved: many.some(m => m.moved),
+                  starts: [paint(-100), paint(100)], lands: [lands(-100), lands(100)] };
+    reset(); return out;
+  });
+  const rolled = JSON.stringify(rolls);
+  assert(rolls.gaps > 20 && rolls.heights > 20, `the gap and height differ from game to game: ${rolled}`);
+  assert(rolls.froms.filter(f => f < -40).length > 20 && rolls.froms.filter(f => f > 40).length > 20 && new Set(rolls.froms).size > 40 && !rolls.moved, `the rocket comes from either side, and the burst does not move: ${rolled}`);
+  assert(rolls.starts[0] < 120 && rolls.starts[1] > 240 && rolls.lands.every(x => Math.abs(x - 180) < 6), `it flies across to the ring: ${rolled}`);
   const fire = await burning(), fired = JSON.stringify(fire);
   assert(fire.size[0] > fire.size[1] && fire.size[1] > fire.size[2] && fire.size[2] > fire.size[3] && fire.size[3] > 0 && !fire.size[4], `it shrinks away: ${fired}`);
   assert(fire.black[0] > 30 && fire.black[0] > 3 * fire.black[1], `black from the burning edge first: ${fired}`);
