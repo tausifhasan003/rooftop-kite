@@ -829,7 +829,7 @@ const assert = require('assert');
         held = kite.y > 220 + g * 8; step();
         if (state === 'over') { state = 'play'; hit = null; }
         if (i % 6) continue;
-        points = []; box = null; draw(); looked++;
+        note = null; points = []; box = null; draw(); looked++; // other words stand the label aside
         if (!box) continue;
         shown++;
         if (points.some(p => p.x > box[0] && p.x < box[1] && p.y > box[2] && p.y < box[3])) covered++;
@@ -854,7 +854,7 @@ const assert = require('assert');
     });
   });
   const hint = ['Click, tap or hold Space', 'to be rising when strings cross'];
-  assert.deepStrictEqual(help, [[hint, ['Cut! You were rising', '\u25b2 CUT']], [[], []], [[], []]]);
+  assert.deepStrictEqual(help, [[hint, ['Cut! You were rising']], [[], []], [[], []]]);
   await words.close();
 
   // A newcomer's lessons: large words beside the kite, and the game slowed while they are new.
@@ -874,57 +874,90 @@ const assert = require('assert');
     };
     window.start = (record, holding) => { reset(); best = record; state = 'play'; held = holding; spawnIn = 1e9; kite.y = 250; kite.vy = 0; };
   });
-  // A still rival that stays red or grey, well clear of my string's end, so nothing is cut.
-  const school = () => learner.evaluate(() => {
-    const out = {}, hover = () => { kite.y = 250; kite.vy = 0; atTop = 0; };
-    const still = (red, x = KITE_X + 100) => { rivals = [{ x, base: 120, y: 120, vy: 0, vx: 0, amp: 0, w: 0, t: 0, cut: false }]; turnRed = red; };
-    let turnRed = false; const real = step; step = () => { real(); hover(); for (const r of rivals) r.vy = turnRed ? -40 : 40; };
-    const look = () => { const seen = said(); return { ...seen, lesson: lesson && lesson.kind }; };
-    const time = seconds => { const from = elapsed; pass(seconds); return +((elapsed - from) / seconds).toFixed(1); };
-    start(0, false); still(false, 500); pass(0.2); out.far = look();
-    still(false); pass(0.1); out.first = look(); out.slowed = time(1); pass(2); out.waits = look();
-    held = true; pass(0.2); out.heldOn = look(); out.normal = time(0.5);
-    still(true); pass(0.1); out.red = look(); out.redPace = time(0.5);
-    still(false); pass(0.1); out.grey = look();
-    still(true); held = false; pass(0.1); out.blue = look(); out.bluePace = time(1); pass(1); out.after = look();
-    held = true; pass(0.1); held = false; pass(0.1); out.again = look();
-    start(0, true); still(true); pass(0.1); out.holding = look(); pass(1.1); out.holdingDone = look();
-    start(10, false); still(true); pass(0.2); out.expert = look(); out.expertPace = time(1);
-    start(0, false); still(false); pass(0.1); state = 'over'; hit = { x: 100, y: 400 }; frozen = 0; pass(0.1); out.dead = look();
+  // A still rival that stays red or grey, well clear of my string's end, so nothing is cut, and a
+  // kite held in place, so it is yellow while the button is down and blue while it is not.
+  const HOLD = 'HOLD to go up and CUT', RED = 'Red rising: stay yellow!', NOW = 'Red rising: HOLD!', DANGER = 'Blue = DANGER';
+  const lessons = await learner.evaluate(() => {
+    const real = step; let red = false;
+    step = () => { real(); kite.y = 250; kite.vy = 0; atTop = 0; for (const r of rivals) r.vy = red ? -40 : 40; };
+    const rival = (isRed, x = KITE_X + 100) => { red = isRed; rivals = [{ x, base: 120, y: 120, vy: isRed ? -40 : 40, vx: 0, amp: 0, w: 0, t: 0, cut: false }]; };
+    const out = {}, sizes = new Set();
+    // One frame, as the player sees it: the words, and how fast the game ran in it (by the clock).
+    const see = name => {
+      const from = elapsed; tick(last + 50);
+      const seen = said(); if (state === 'play') seen.px.forEach(px => sizes.add(px));
+      out[name] = [seen.words, pace(), (elapsed - from) / 0.05 > 0.9 ? 'full' : 'slowed', seen.small, seen.fingers];
+    };
+    const game = (best, holding) => { for (const tip of TIPS) tip.left = null; start(best, holding); };
+
+    game(0, false); rival(false, 500); see('far');
+    rival(false); see('first'); pass(3); see('waits');
+    rival(true); see('redBlue'); held = true; see('redYellow'); held = false; see('redBlueAgain'); pass(2); see('redBlueRead');
+
+    game(0, false); rival(false); see('fresh'); held = true; see('holdYellow'); held = false; see('holdBlue'); held = true; see('holdBack');
+    pass(1.2); see('holdDone');
+    held = false; see('danger'); held = true; see('pressed'); held = false; see('dangerBack');
+    rival(true); see('redBeatsDanger'); rival(false); pass(2); see('dangerRead'); held = true; pass(0.1); held = false; see('dangerNotAgain');
+
+    game(0, true); rival(true); see('redBeatsHold'); rival(false); see('thenHold');
+    game(10, false); rival(true); see('expert');
+    game(0, false); rival(false); see('before'); state = 'over'; hit = { x: 100, y: 400 }; frozen = 0; see('dead'); out.deadLesson = lesson;
     press(); out.oneTap = state; release(); reset(); out.cleared = lesson;
+    out.sizes = sizes.size;
     step = real;
     return out;
   });
-  const lessons = await school(), schooled = JSON.stringify(lessons);
-  const HOLD = 'HOLD to go up and CUT', RED = 'Red rising: stay yellow!', DANGER = 'Blue = DANGER';
-  assert(!lessons.far.lesson && lessons.first.words === HOLD && lessons.first.fingers === 1 && lessons.slowed === 0.3, `the first rival near: slowed, with a finger: ${schooled}`);
-  assert(lessons.waits.words === HOLD && lessons.heldOn.words === '' && lessons.normal === 1, `it waits for a hold: ${schooled}`);
-  assert(lessons.red.words === RED && lessons.redPace === 1 && lessons.grey.words === '', `a red rival rising: ${schooled}`);
-  assert(lessons.blue.words === DANGER && lessons.bluePace === 0.3 && lessons.after.words === RED && lessons.again.words === RED, `the first let-go near red, once: ${schooled}`);
-  assert.deepStrictEqual([lessons.first.px, lessons.red.px, lessons.blue.px].map(String), Array(3).fill(String(lessons.first.px)), 'all as large');
-  assert(!lessons.first.small && !lessons.red.small && !lessons.blue.small, `the small words stand aside: ${schooled}`);
-  assert(lessons.holding.words === HOLD && lessons.holdingDone.words === RED, `already holding, it is still readable: ${schooled}`);
-  assert(!lessons.expert.words.includes('HOLD') && !lessons.expert.lesson && lessons.expertPace === 1, `not from a best of 10: ${schooled}`);
-  assert(!lessons.dead.lesson && lessons.oneTap === 'play' && lessons.cleared === null, `gone on death, one tap restarts: ${schooled}`);
-  // "Blue = DANGER" waits until my kite is blue: after I let go it still climbs, yellow, for a moment.
-  const turn = await learner.evaluate(() => {
-    const meets = crossing, real = step; crossing = () => null; // a rival that stays red beside me, never cut
-    step = () => { real(); for (const r of rivals) r.vy = -40; };
-    const colour = () => { let mine; const cord = string; string = (a, ...rest) => { if (a === ANCHOR) mine = rest[2]; cord(a, ...rest); }; draw(); string = cord; return mine; };
-    const watch = frames => Array.from({ length: frames }, () => { const from = elapsed; tick(last + 50); return { colour: colour(), lesson: lesson && lesson.kind, pace: (elapsed - from) / 0.05 }; });
-    const begin = y => { start(0, true); taught.hold = true; kite.y = y; rivals = [{ x: KITE_X + 100, base: 120, y: 120, vy: -40, vx: 0, amp: 0, w: 0, t: 0, cut: false }]; };
-    begin(400); kite.vy = -200; watch(2); held = false; const released = watch(24);
-    begin(TOP); const pinned = watch(20); // held against the ceiling until it turns blue by itself
-    crossing = meets; step = real; reset();
-    return { released, pinned };
+  const slowed = (words, fingers = 0) => [words, 0.3, 'slowed', 0, fingers], brisk = words => [words, 1, 'full', 0, 0];
+  const unsaid = name => assert(!lessons[name][0] && lessons[name][1] === 1 && lessons[name][2] === 'full', `${name}: no lesson, full speed: ${JSON.stringify(lessons[name])}`);
+  const is = (name, want) => assert.deepStrictEqual(lessons[name], want, `${name}: ${JSON.stringify(lessons[name])}`);
+  unsaid('far');
+  // 1. HOLD: before the first hold, and after that only while yellow.
+  is('first', slowed(HOLD, 1)); is('waits', slowed(HOLD, 1));
+  is('fresh', slowed(HOLD, 1)); is('holdYellow', slowed(HOLD, 1)); unsaid('holdBlue'); is('holdBack', slowed(HOLD, 1)); unsaid('holdDone');
+  // 2 and 3. A red kite rising: by my colour, and ahead of everything else.
+  is('redBlue', slowed(NOW)); is('redYellow', brisk(RED)); is('redBlueAgain', slowed(NOW));
+  is('redBlueRead', brisk(NOW)); // said every time, slowed only until it has been read
+  is('redBeatsDanger', slowed(NOW)); is('redBeatsHold', brisk(RED)); is('thenHold', slowed(HOLD, 1));
+  // 4. DANGER: only while blue, gone with the slow motion the moment I press, until it has been read.
+  is('danger', slowed(DANGER)); unsaid('pressed'); is('dangerBack', slowed(DANGER)); unsaid('dangerRead'); unsaid('dangerNotAgain');
+  unsaid('expert'); assert.strictEqual(lessons.deadLesson, null, 'gone on death');
+  assert(lessons.sizes === 1 && lessons.oneTap === 'play' && lessons.cleared === null, `all as large, one tap restarts: ${JSON.stringify(lessons)}`);
+
+  // Real flight, every frame of many games: the words always agree with the colour on screen.
+  const agree = await learner.evaluate(() => {
+    let dice = 9; const roll = () => (dice = dice * 16807 % 2147483647) / 2147483647;
+    const random = Math.random; Math.random = roll;
+    const cord = string, fill = ctx.fillText;
+    const lines = Object.values(LESSONS).flat().map(([w]) => w);
+    const wrong = [], count = {};
+    let frames = 0, ceiling = 0;
+    for (let g = 0; g < 300; g++) {
+      for (const tip of TIPS) tip.left = null; start(0, true); spawnIn = 0.5; note = null;
+      for (let i = 0; i < 600 && state === 'play'; i++) {
+        best = 0; // stay a newcomer
+        if (kite.y > 430) held = true; else if (roll() < 0.08) held = !held;
+        tick(last + 50);
+        if (state !== 'play') break;
+        let mine; const big = [], small = [];
+        string = (a, ...rest) => { if (a === ANCHOR) mine = rest[2]; cord(a, ...rest); };
+        ctx.fillText = function (w) { if (lines.includes(w)) big.push(w); else if (/CUT|DANGER|you can|Cut!/.test(w)) small.push(w); fill.apply(this, arguments); };
+        draw(); string = cord; ctx.fillText = fill;
+        const words = big.join(' '), yellow = mine === '#ffd23f', red = rivals.some(r => nearMe(r) && r.vy < 0);
+        const fits = { 'HOLD to go up and CUT': !red && (yellow || !taught.held), 'Red rising: stay yellow!': red && yellow,
+                       'Red rising: HOLD!': red && !yellow, 'Blue = DANGER': !red && !yellow, '': !red };
+        const bad = !fits[words] ? 'words' : big.length && small.length || small.length > 1 ? 'two at once'
+          : small.some(w => /YELLOW|\u25b2/.test(w) ? !yellow : /BLUE|\u25bc/.test(w) ? yellow : false) ? 'label colour'
+          : !words && pace() !== 1 ? 'slow with nothing to read' : '';
+        if (bad) wrong.push({ bad, g, i, words, small, yellow, red });
+        frames++; count[words] = (count[words] || 0) + 1; ceiling += held && !yellow;
+      }
+    }
+    Math.random = random; reset();
+    return { wrong: wrong.length, first: wrong.slice(0, 3), frames, ceiling, count };
   });
-  for (const [how, frames] of Object.entries(turn)) {
-    const shown = frames.findIndex(f => f.lesson === 'blue'), blue = frames.findIndex(f => f.colour === '#4fc3f7');
-    const slow = frames.slice(shown + 1, shown + 11), pace = slow.reduce((sum, f) => sum + f.pace, 0) / slow.length;
-    const seen = `${how}: blue kite from frame ${blue}, message from frame ${shown}, pace ${pace.toFixed(2)}`;
-    assert(blue >= 3 && shown === blue + 1, `the message comes as the kite turns blue, not before: ${seen}`);
-    assert(frames.slice(0, shown).every(f => f.pace > 0.9) && Math.abs(pace - 0.3) < 0.05, `full speed until then, slow to be read: ${seen}`);
-  }
+  assert(!agree.wrong, `words and colour always agree: ${JSON.stringify(agree)}`);
+  assert([HOLD, RED, NOW, DANGER].every(w => agree.count[w] > 20) && agree.ceiling > 20, `each was put to the test: ${JSON.stringify(agree)}`);
+  console.log('lesson frames checked', JSON.stringify(agree));
 
   // Never over a string or a kite: drawn under them all, and beside them where there is room.
   const placed = await learner.evaluate(() => {
@@ -953,7 +986,7 @@ const assert = require('assert');
         held = kite.y > 220 + g * 8; step();
         if (state === 'over') { state = 'play'; hit = null; }
         if (i % 12) continue;
-        lesson = { kind: ['hold', 'red', 'blue'][g % 3], age: 0 };
+        lesson = { kind: ['hold', 'red', 'blue', 'redHold'][g % 4], age: 0 };
         points = []; boxes = []; order = []; draw(); looked++;
         if (boxes.length !== 2) continue;
         if (order[0] === 'words') under++;
@@ -2242,7 +2275,7 @@ const assert = require('assert');
   await fresh.evaluate(() => setInterval(() => { kite.y = 250; spawnIn = 1e9; rivals = []; }, 100));
   await fresh.keyboard.up('Space');
   await fresh.waitForTimeout(600);
-  assert.deepStrictEqual(await tips(), [YELLOW, BLUE], 'first fall');
+  assert.deepStrictEqual(await tips(), [BLUE], 'first fall: only the colour my kite is');
   await fresh.waitForTimeout(3200);
   assert.deepStrictEqual(await tips(), [], 'short');
   await dieAndRestart();

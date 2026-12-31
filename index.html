@@ -1298,11 +1298,13 @@ function drawTag(up, lines, boxes) {
 }
 
 // A newcomer's first lessons, large, beside the kite: hold to cut, stay yellow, blue is danger.
+// Each says what fits my kite's colour, so it changes or goes the frame the colour does.
 // The game runs slower while there is something new to read; each step of it is the same as ever.
 const SLOW = 0.3, LESSON_SIZE = 24, HOLD_AT_LEAST = 1, BLUE_SECONDS = 1.6;
 const LESSONS = {
   hold: [['HOLD to go', '#fff'], ['up and CUT', '#ffd23f']],
   red: [['Red rising:', '#ff8a80'], ['stay yellow!', '#ffd23f']],
+  redHold: [['Red rising:', '#ff8a80'], ['HOLD!', '#ffd23f']],
   blue: [['Blue =', '#4fc3f7'], ['DANGER', '#4fc3f7']],
   crack: [['FIRECRACKER!', '#ff8a3d'], ['Get out of', '#fff'], ['the circle', '#fff']],
 };
@@ -1310,7 +1312,7 @@ const LESSONS = {
 const CRACK_SEEN_KEY = 'rooftopKite.firecrackerSeen';
 let crackSeen = false;
 try { crackSeen = localStorage.getItem(CRACK_SEEN_KEY) === '1'; } catch {}
-let lesson, taught, lessonSpot; // on show: { kind, age, held }; which this game has had
+let lesson, taught, lessonSpot; // on screen: { kind, quick }; seconds each has been up this game
 const nearMe = r => !r.cut && r.x > KITE_X - 90 && r.x < KITE_X + 110;
 // Slow while my kite is in the circle, or drops back into it, and long enough to be read.
 function crackLesson(dt) {
@@ -1327,19 +1329,26 @@ function crackLesson(dt) {
 function coach(dt) {
   if (state !== 'play') { lesson = null; return; }
   if (lesson?.kind === 'crack' || (cracker && !crackSeen)) { crackLesson(dt); return; }
-  if (best >= NEWCOMER_BEST) { lesson = null; return; }
-  if (lesson) {
-    lesson.age += dt; lesson.held = lesson.held || held;
-    if (lesson.kind === 'hold' && !(lesson.held && lesson.age >= HOLD_AT_LEAST)) return;
-    if (lesson.kind === 'blue' && lesson.age < BLUE_SECONDS) return;
-  }
-  const close = rivals.filter(nearMe), red = close.some(r => r.vy < 0);
-  const show = kind => { if (lesson?.kind !== kind) { lesson = { kind, age: 0, held: false }; taught[kind] = true; } };
-  if (!taught.hold) { if (close.length) show('hold'); }
-  else if (red) show(!rising() && !taught.blue ? 'blue' : 'red'); // the first time my kite turns blue near a red rival
-  else lesson = null;
+  if (lesson) taught[lesson.kind] = (taught[lesson.kind] || 0) + dt;
+  matchColour();
 }
-const pace = () => !lesson || lesson.kind === 'red' || lesson.slow === false ? 1 : SLOW;
+// The one lesson that fits this instant, red rising first. Called again after the steps, which
+// can change my kite's colour.
+function matchColour() {
+  if (lesson?.kind === 'crack') return;
+  if (state !== 'play' || best >= NEWCOMER_BEST) { lesson = null; return; }
+  const close = rivals.filter(nearMe), red = close.some(r => r.vy < 0), yellow = rising();
+  taught.met = taught.met || close.length > 0;
+  taught.held = taught.held || (taught.met && held);
+  const tried = taught.held && taught.hold >= HOLD_AT_LEAST;
+  let kind = null;
+  if (red) kind = yellow ? 'red' : 'redHold';
+  else if (taught.met && !tried && (yellow || !taught.held)) kind = 'hold';
+  else if (tried && !yellow && close.length && !(taught.blue >= BLUE_SECONDS)) kind = 'blue';
+  // Quick: said at full speed, as "stay yellow" always is and "HOLD!" once it has been read.
+  lesson = kind && { kind, quick: kind === 'red' || (kind === 'redHold' && taught.redHold >= BLUE_SECONDS) };
+}
+const pace = () => !lesson || lesson.quick || lesson.slow === false ? 1 : SLOW;
 function drawFinger(x, y) { // a hand pressing, with a ripple where it lands
   const down = calm.matches ? 0 : 3 * Math.max(0, Math.sin(air * 7));
   ctx.save(); ctx.lineCap = 'round';
@@ -1373,7 +1382,6 @@ function drawLesson() {
 // drawn under every string and kite, so even then it hides none of them.
 function lessonAt(w, h) {
   const lines = busyLines(), boxes = busyBoxes();
-  if (note) boxes.push({ left: note.x - 170, right: note.x + 170, top: note.y - 24, bottom: note.y + 24 });
   const ring = lesson.kind === 'crack' && cracker;
   if (ring) { // the words cover neither the circle nor the arrow
     const danger = { left: ring.x - CRACK_R, right: ring.x + CRACK_R, top: ring.y - CRACK_R, bottom: ring.y + CRACK_R };
@@ -1828,7 +1836,7 @@ function draw() {
   } else drawKite(me, blink ? '#ffffff' : mine, angle, 0, tailFor(best));
 
   let noteBox = null;
-  if (note && state === 'play' && best < NEWCOMER_BEST) {
+  if (note && state === 'play' && best < NEWCOMER_BEST && !lesson) {
     // Neither string runs level with the crossing: go left of it, or right if the edge is near.
     const words = 'Cut! You were rising', size = Math.max(15, MIN_TEXT * cssPx);
     ctx.font = `bold ${size}px system-ui, sans-serif`;
@@ -1838,18 +1846,16 @@ function draw() {
     text(words, y, size, '#ffd23f', x);
     noteBox = { left: x - width / 2, right: x + width / 2, top: y - size, bottom: y + size / 3 };
   }
-  if (state === 'play' && best < NEWCOMER_BEST && !lesson) {
+  const tip = state === 'play' && !lesson && !noteBox && TIPS.find(t => t.left > 0 && t.rising === up);
+  if (state === 'play' && best < NEWCOMER_BEST && !lesson && !noteBox && !tip) {
     const lines = busyLines(), boxes = busyBoxes();
-    if (noteBox) boxes.push(noteBox);
     if (crashNear()) boxes.push({ left: view.left, right: view.right, top: ROOF - 5, bottom: ROOF + 5 });
     drawTag(up, lines, boxes);
   }
   text(score, 45, 36);
   text(`Best: ${best}`, 68, 15);
   if (beaten) text('New best!', 88, 15, '#ffd23f');
-  if (state === 'play' && !lesson) {
-    for (const tip of TIPS) if (tip.left > 0) text(tip.words, tip.y, 18, tip.color);
-  }
+  if (tip) text(tip.words, tip.y, 18, tip.color);
   if (state === 'ready') {
     text('Chader Ghuri', 140, 34); // two lines, or it would be wider than a phone
     text('Rooftop Kite Fight', 170, 20);
@@ -1983,6 +1989,7 @@ function frame(now) {
   acc += dt * pace();
   last = now;
   for (; acc >= DT; acc -= DT) if (state === 'play') step();
+  matchColour();
   keepBest();
   listen();
   animateFlyer(dt);
