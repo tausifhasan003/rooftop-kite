@@ -1438,9 +1438,15 @@ function drawGolden(k, angle, phase) {
   ctx.restore();
 }
 
-// The boss: far bigger than a rival, horned, with a face and two long tails. Its paper takes the
-// same red and grey as its string.
-function drawBoss(k, color, angle, phase) {
+// The boss: far bigger than a rival, horned, with two long tails. Each has its own colours and
+// face. The rim round it takes its string's red or grey, and a grey wash says it can do no harm.
+const BOSS_COATS = [
+  { paper: '#d93636', edge: '#ffb0a0', tails: '#d93636' },
+  { paper: '#2fa84f', edge: '#c4f58a', tails: '#2fa84f' },
+  { paper: '#17151f', edge: '#ffc83d', tails: '#ffc83d' },
+];
+function drawBoss(k, signal, angle, phase, max) { // max: its hearts, which say which boss it is
+  const n = Math.max(0, BOSS_HEARTS.indexOf(max)), coat = BOSS_COATS[n];
   ctx.save();
   ctx.translate(k.x, k.y);
   ctx.lineCap = ctx.lineJoin = 'round';
@@ -1448,21 +1454,44 @@ function drawBoss(k, color, angle, phase) {
   for (const side of [-1, 1]) {
     ctx.beginPath(); ctx.moveTo(side * 9, 22);
     for (let i = 1; i <= 9; i++) ctx.lineTo(side * (9 + i * 1.6) + 4 * Math.sin(flap - i * 0.7 + side), 22 + i * 7);
-    ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = '#c56ae8'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = coat.tails; ctx.lineWidth = 3; ctx.stroke();
   }
   ctx.rotate(angle);
   const shape = points => { ctx.beginPath(); points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); };
+  const inked = (fill, width = 2.5) => { ctx.strokeStyle = INK; ctx.lineWidth = width; ctx.stroke(); ctx.fillStyle = fill; ctx.fill(); };
+  const dot = (x, y, r, fill) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); };
   shape([[0, -26], [13, -23], [30, -37], [28, -9], [35, 4], [12, 17], [0, 35], [-12, 17], [-35, 4], [-28, -9], [-30, -37], [-13, -23]]);
   ctx.closePath();
-  ctx.strokeStyle = INK; ctx.lineWidth = 7; ctx.stroke(); ctx.fillStyle = color; ctx.fill();
-  ctx.strokeStyle = '#c56ae8'; ctx.lineWidth = 3; ctx.stroke();
-  for (const side of [-1, 1]) { // a scowl
-    shape([[side * 4, -5], [side * 20, -14], [side * 17, -2]]); ctx.closePath();
-    ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke(); ctx.fillStyle = '#fff'; ctx.fill();
-    ctx.beginPath(); ctx.arc(side * 13, -6, 2.5, 0, Math.PI * 2); ctx.fillStyle = INK; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = 16; ctx.stroke();
+  ctx.strokeStyle = signal; ctx.lineWidth = 12; ctx.stroke();
+  ctx.fillStyle = coat.paper; ctx.fill();
+  if (signal === '#8a8a9c') { ctx.fillStyle = 'rgba(138, 138, 156, 0.6)'; ctx.fill(); }
+  ctx.strokeStyle = coat.edge; ctx.lineWidth = 3; ctx.stroke();
+  if (n === 0) { // a scowl and a jagged mouth
+    for (const side of [-1, 1]) {
+      shape([[side * 4, -5], [side * 20, -14], [side * 17, -2]]); ctx.closePath(); inked('#fff');
+      dot(side * 13, -6, 2.5, INK);
+    }
+    shape([[-13, 6], [-8, 12], [-4, 8], [0, 13], [4, 8], [8, 12], [13, 6]]);
+    ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke();
+  } else if (n === 1) { // heavy lids and a sly grin with two fangs
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.arc(side * 11, -8, 7.5, 0, Math.PI * 2); inked('#fff');
+      dot(side * 9, -5, 3, INK);
+      shape([[side * 2, -10], [side * 3, -17], [side * 20, -17], [side * 20, -11]]); ctx.closePath(); inked(coat.paper);
+    }
+    ctx.beginPath(); ctx.moveTo(-15, 3); ctx.quadraticCurveTo(0, 19, 15, 3); ctx.quadraticCurveTo(0, 10, -15, 3); inked(INK);
+    for (const side of [-1, 1]) { shape([[side * 10, 7], [side * 4, 9], [side * 7, 16]]); ctx.closePath(); inked('#fff', 1.5); }
+  } else { // three golden eyes and a row of teeth
+    for (const side of [-1, 1]) {
+      shape([[side * 4, -5], [side * 21, -13], [side * 15, -3]]); ctx.closePath(); inked('#ffc83d');
+      shape([[side * 12, -9], [side * 13, -5]]); ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+    shape([[0, -23], [4, -17], [0, -11], [-4, -17]]); ctx.closePath(); inked('#ffc83d');
+    dot(0, -17, 1.8, INK);
+    shape([[-16, 3], [-10, 6], [-5, 4], [0, 7], [5, 4], [10, 6], [16, 3], [10, 13], [5, 11], [0, 15], [-5, 11], [-10, 13]]); ctx.closePath(); inked('#fff');
+    shape([[-13, 8], [13, 8]]); ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke();
   }
-  shape([[-13, 6], [-8, 12], [-4, 8], [0, 13], [4, 8], [8, 12], [13, 6]]);
-  ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.restore();
 }
 function drawHearts(x, y, left, max) {
@@ -1722,7 +1751,7 @@ function draw() {
     if (r.cut && r.tied) trace(trail(r, p), '#c9d0da', 1.5);
     else if (r.cut) loose(p);
     else string(anchorOf(r), r, sagOf(r.vy), color, 2);
-    if (r.max) drawBoss(p, color, r.cut ? p.angle : tilt(r.vy) / 2, 0); // the beaten boss
+    if (r.max) drawBoss(p, color, r.cut ? p.angle : tilt(r.vy) / 2, 0, r.max); // the beaten boss
     else if (r.gold) drawGolden(p, r.cut ? p.angle : tilt(r.vy) + 0.12 * Math.sin(clock * 7), r.w * 4);
     else drawKite(p, color, r.cut ? p.angle : tilt(r.vy), r.w * 4);
   }
@@ -1730,7 +1759,7 @@ function draw() {
     const color = boss.phase === 'back' ? '#8a8a9c' : boss.vy < 0 ? '#ff5a4f' : '#c9d0da';
     ctx.globalAlpha = visibility(boss);
     string(anchorOf(boss), boss, sagOf(boss.vy), color, 3.5);
-    drawBoss(boss, color, tilt(boss.vy) / 2, 0);
+    drawBoss(boss, color, tilt(boss.vy) / 2, 0, boss.max);
   }
   ctx.globalAlpha = 1;
   const up = state !== 'over' && rising();

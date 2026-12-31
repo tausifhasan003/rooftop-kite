@@ -1551,6 +1551,23 @@ const assert = require('assert');
   assert(lit_.changed > 200 && lit_.rain && calm_.changed === 0 && !calm_.rain, `reduced motion holds the boss still: ${JSON.stringify([lit_, calm_])}`);
   assert.deepStrictEqual(lit_.played, ['cut', 'gold'], 'a cut for each heart, the big one for the win');
 
+  // A colour to each boss: red, green, then black with gold. The rim round it keeps saying what
+  // it is doing, as its string does, and a beaten one stays itself as it falls.
+  const coats = await page.evaluate(() => {
+    const dot = (max, signal, x, y) => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); drawBoss({ x: 180, y: 300 }, signal, 0, 0, max);
+      return '#' + [...ctx.getImageData(180 + x, 300 + y, 1, 1).data].slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join('');
+    };
+    const looks = [3, 4, 5].map(max => [dot(max, '#ff5a4f', 0, 24), dot(max, '#ff5a4f', 0, -30), dot(max, '#c9d0da', 0, -30), dot(max, '#8a8a9c', 0, 24) !== dot(max, '#ff5a4f', 0, 24)]);
+    const gold = dot(5, '#c9d0da', 0, -26);
+    const real = drawBoss, worn = []; drawBoss = (...a) => { worn.push(a[4]); real(...a); };
+    reset(); state = 'play'; boss = { phase: 'attack', hearts: 4, max: 4, x: 250, y: 250, vy: 0 }; draw();
+    boss = null; rivals = [{ x: 250, y: 250, vy: 0, cut: true, max: 4 }]; draw();
+    drawBoss = real; reset();
+    return { looks, gold, worn };
+  });
+  assert.deepStrictEqual(coats, { looks: ['#d93636', '#2fa84f', '#17151f'].map(paper => [paper, '#ff5a4f', '#c9d0da', true]), gold: '#ffc83d', worn: [4, 4] }, 'each boss its own colours, the rim still the signal');
+
   // The golden kite, at every time it appears and in the strongest wind: never a trap, always catchable.
   const golden = await page.evaluate(() => {
     const stuck = [], missed = [];
