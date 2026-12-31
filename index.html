@@ -30,6 +30,9 @@ const ANCHOR = { x: 40, y: H - 36 }; // the flyer's hand: my string is drawn and
 const KITE_X = 200, RIVAL_REEL = 160;
 const SKY_TOP = 60, SKY_LOW = 480; // a rival's whole swing stays between these
 const GAP_MIN = 1.9, GAP_SPREAD = 1.6; // seconds between rivals before difficulty: 2.7 on average
+// So each can be dealt with: at least this long after the one before, golden or not, and an
+// ordinary rival swings about a height no further than this from where the last one did.
+const MIN_WAIT = 2, MAX_JUMP = 120;
 // Difficulty: unchanged for 20s of play, then a step every 15s, none after 2 minutes.
 // Each step makes new rivals 5% faster and the gap between them 5% shorter.
 const RAMP_START = 20, RAMP_EVERY = 15, RAMP_END = 120, SPEED_STEP = 0.05, GAP_STEP = 0.05;
@@ -141,7 +144,7 @@ let shout;               // what is being said about it: { words, total, left, a
 const say = (words, total, at, points) => { shout = { words, total, left: total, at, points }; };
 function makeGold() {
   const base = [250, 180, 340][goldsCame++ % 3];
-  return { x: W + 30, base, y: base, vy: 0, vx: 70 * speedFactor(elapsed) * quicken(), amp: 80, w: 2.2, t: 0, cut: false, gold: true };
+  return { x: W + 30, base, y: base, vy: 0, vx: 70 * speedFactor(elapsed) * quicken(), amp: 80, w: 2.2, t: 0, cut: false, gold: true, born: elapsed };
 }
 
 // Firecrackers: from 20 points one now and then shoots up from a rooftop and bursts, with its
@@ -233,10 +236,12 @@ function stepBoss() {
 
 function makeRival() {
   const amp = 40 + Math.random() * 50;
-  const base = SKY_TOP + amp + Math.random() * (SKY_LOW - SKY_TOP - 2 * amp);
+  const before = rivals.at(-1)?.base ?? SKY_LOW / 2; // none in the sky: anywhere near the middle
+  const low = Math.max(SKY_TOP + amp, before - MAX_JUMP), high = Math.min(SKY_LOW - amp, before + MAX_JUMP);
+  const base = low + Math.random() * (high - low);
   const r = { x: W + 30, base, y: base, vy: 0, vx: (60 + Math.random() * 30) * speedFactor(elapsed),
               amp, w: 1.5 + Math.random() * 1.5,
-              t: Math.random() * 6, cut: false };
+              t: Math.random() * 6, cut: false, born: elapsed };
   r.vx *= (1 + NOTCH_SPEED * notches()) * quicken();
   // No extra dice roll below 50, so the same games play out there.
   if (storm) r.vx *= 1 + byStorm(SPEED_SPREAD) * (Math.random() * 2 - 1);
@@ -438,6 +443,8 @@ function trail(r, p) { // p: where the cut kite is drawn
   });
 }
 
+const clear = () => !(elapsed - rivals.at(-1)?.born < MIN_WAIT); // room for another rival
+
 // Holding counts as rising, except against the ceiling once its time there is used up.
 const rising = () => kite.vy < 0 || (held && (kite.y > TOP || atTop < CEILING_GRACE));
 
@@ -461,9 +468,9 @@ function step() {
   }
 
   if (!bossDue()) spawnIn -= DT;
-  if (spawnIn <= 0 && !bossDue()) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed) * (1 - NOTCH_GAP * notches()); }
-
-  if (cuts >= goldAt && !bossDue()) { rivals.push(makeGold()); goldAt += goldGap(); say('Golden kite! Worth 5', 2); }
+  // The golden kite has first claim on the space, or ordinary ones could crowd it out for good.
+  if (cuts >= goldAt && !bossDue() && clear()) { rivals.push(makeGold()); goldAt += goldGap(); say('Golden kite! Worth 5', 2); }
+  if (spawnIn <= 0 && !bossDue() && clear()) { rivals.push(makeRival()); spawnIn = (GAP_MIN + Math.random() * GAP_SPREAD) * gapFactor(elapsed) * (1 - NOTCH_GAP * notches()); }
 
   const drift = wind() * byStorm(DRIFT);
   for (const r of rivals) {

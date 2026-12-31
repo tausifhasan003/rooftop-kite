@@ -1035,9 +1035,35 @@ const assert = require('assert');
     return notCut;
   }), [], 'holding for a whole run without releasing ends in a cut');
 
+  // Room between rivals: none within 2s of the one before, golden or not, and no big jump in height.
+  const room = await page.evaluate(() => {
+    const dice = Math.random; let seed = 5;
+    Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const meets = crossing; crossing = () => null; // nothing touches, so a long run can be watched
+    reset(); state = 'play'; score = cuts = 200; elapsed = RAMP_END; bossNext = 1e9;
+    const seen = new Set(), waits = [], jumps = [];
+    let golden = 0, last = null;
+    for (let i = 0; i < 120 * 600; i++) {
+      kite.y = 300; kite.vy = 0; held = false; fuse = 0;
+      if (!(i % 1000)) goldAt = cuts; // a golden kite wanted every 8s or so
+      step();
+      for (const r of rivals) if (!seen.has(r)) {
+        seen.add(r); golden += !!r.gold;
+        if (last) { waits.push(i * DT - last.at); if (!r.gold) jumps.push(Math.abs(r.base - last.base)); }
+        last = { at: i * DT, base: r.base };
+      }
+    }
+    crossing = meets; Math.random = dice;
+    return { shortest: Math.min(...waits), furthest: Math.max(...jumps), golden, all: seen.size };
+  });
+  assert(room.shortest > 1.99, `two seconds at least between rivals: ${JSON.stringify(room)}`);
+  assert(room.furthest <= 120, `no big jump from the one before: ${JSON.stringify(room)}`);
+  assert(room.golden > 40 && room.all > 200, `golden kites still come: ${JSON.stringify(room)}`);
+
   // Variety: swing centres spread over the whole usable sky, gaps and the first arrival vary.
   const spread = await page.evaluate(() => {
-    const rivalsMade = Array.from({ length: 5000 }, makeRival);
+    // One after another, as in play: each may only be so far from the one before.
+    const rivalsMade = Array.from({ length: 5000 }, () => { const r = makeRival(); rivals = [r]; return r; });
     const random = Math.random;
     const at = v => {
       Math.random = () => v;
