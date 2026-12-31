@@ -1297,11 +1297,30 @@ const LESSONS = {
   hold: [['HOLD to go', '#fff'], ['up and CUT', '#ffd23f']],
   red: [['Red rising:', '#ff8a80'], ['stay yellow!', '#ffd23f']],
   blue: [['Blue =', '#4fc3f7'], ['DANGER', '#4fc3f7']],
+  crack: [['FIRECRACKER!', '#ff8a3d'], ['Get out of', '#fff'], ['the circle', '#fff']],
 };
+// The first firecracker a player ever sees gets one too, whatever their best. Remembered for good.
+const CRACK_SEEN_KEY = 'rooftopKite.firecrackerSeen';
+let crackSeen = false;
+try { crackSeen = localStorage.getItem(CRACK_SEEN_KEY) === '1'; } catch {}
 let lesson, taught, lessonSpot; // on show: { kind, age, held }; which this game has had
 const nearMe = r => !r.cut && r.x > KITE_X - 90 && r.x < KITE_X + 110;
+// Slow while my kite is in the circle, or drops back into it, and long enough to be read.
+function crackLesson(dt) {
+  if (!cracker || cracker.age >= CRACK_WARN) { lesson = null; return; }
+  if (lesson?.kind !== 'crack') { // the way out: the side of the middle my kite is heading to
+    lesson = { kind: 'crack', age: 0, way: kite.y + 0.15 * kite.vy < cracker.y ? -1 : 1 };
+    crackSeen = true;
+    try { localStorage.setItem(CRACK_SEEN_KEY, '1'); } catch {}
+  }
+  lesson.age += dt;
+  if ((kite.y - cracker.y) * lesson.way < -25) lesson.way = -lesson.way; // well past the middle the other way
+  lesson.slow = lesson.age < HOLD_AT_LEAST || scorches(cracker, CRACK_R + 4);
+}
 function coach(dt) {
-  if (state !== 'play' || best >= NEWCOMER_BEST) { lesson = null; return; }
+  if (state !== 'play') { lesson = null; return; }
+  if (lesson?.kind === 'crack' || (cracker && !crackSeen)) { crackLesson(dt); return; }
+  if (best >= NEWCOMER_BEST) { lesson = null; return; }
   if (lesson) {
     lesson.age += dt; lesson.held = lesson.held || held;
     if (lesson.kind === 'hold' && !(lesson.held && lesson.age >= HOLD_AT_LEAST)) return;
@@ -1313,7 +1332,7 @@ function coach(dt) {
   else if (red) show(!held && !taught.blue ? 'blue' : 'red'); // the first let-go near a red rival
   else lesson = null;
 }
-const pace = () => lesson && lesson.kind !== 'red' ? SLOW : 1;
+const pace = () => !lesson || lesson.kind === 'red' || lesson.slow === false ? 1 : SLOW;
 function drawFinger(x, y) { // a hand pressing, with a ripple where it lands
   const down = calm.matches ? 0 : 3 * Math.max(0, Math.sin(air * 7));
   ctx.save(); ctx.lineCap = 'round';
@@ -1325,24 +1344,39 @@ function drawFinger(x, y) { // a hand pressing, with a ripple where it lands
   part(x, y - 9, x, y + 7, 8); part(x, y + 9, x + 7, y + 9, 15);
   ctx.restore();
 }
+function drawArrow(x, y, way) { // from beside my kite, up or down, out of the circle
+  const nudge = calm.matches ? 0 : 5 * Math.max(0, Math.sin(air * 9));
+  const at = d => y + way * (d + nudge);
+  ctx.beginPath();
+  ctx.moveTo(x - 6, at(4)); ctx.lineTo(x + 6, at(4)); ctx.lineTo(x + 6, at(40)); ctx.lineTo(x + 17, at(40));
+  ctx.lineTo(x, at(66)); ctx.lineTo(x - 17, at(40)); ctx.lineTo(x - 6, at(40)); ctx.closePath();
+  ctx.lineJoin = 'round'; ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.stroke(); ctx.fillStyle = '#8be28b'; ctx.fill();
+}
 function drawLesson() {
-  if (!lesson) return;
+  if (!lesson || lesson.slow === false) return;
   const words = LESSONS[lesson.kind], size = Math.max(LESSON_SIZE, MIN_TEXT * cssPx), row = size * 1.2, hand = lesson.kind === 'hold' ? 40 : 0;
   ctx.font = `bold ${size}px system-ui, sans-serif`;
   const w = Math.max(...words.map(([s]) => ctx.measureText(s).width)) + 8, h = words.length * row + hand;
   const { x, y } = lessonAt(w, h);
   words.forEach(([s, color], i) => text(s, y - h / 2 + row * i + size * 0.9, size, color, x));
   if (hand) drawFinger(x, y + h / 2 - 18);
+  if (lesson.kind === 'crack') drawArrow(kite.x + 36, kite.y, lesson.way);
 }
 // Beside my kite, in the first place that covers nothing, else the one that covers least. It is
 // drawn under every string and kite, so even then it hides none of them.
 function lessonAt(w, h) {
   const lines = busyLines(), boxes = busyBoxes();
   if (note) boxes.push({ left: note.x - 170, right: note.x + 170, top: note.y - 24, bottom: note.y + 24 });
+  const ring = lesson.kind === 'crack' && cracker;
+  if (ring) { // the words cover neither the circle nor the arrow
+    const danger = { left: ring.x - CRACK_R, right: ring.x + CRACK_R, top: ring.y - CRACK_R, bottom: ring.y + CRACK_R };
+    boxes.push(danger, danger, danger, { left: kite.x + 18, right: kite.x + 54, top: kite.y + Math.min(0, 72 * lesson.way), bottom: kite.y + Math.max(0, 72 * lesson.way) });
+  }
   const spots = []; // every side of the kite, nearest first, and last the top corners
   for (const dx of [0, -(20 + w / 2), 20 + w / 2, -(50 + w / 2), 50 + w / 2]) {
     for (const dy of [0, -h / 2, h / 2, -h / 2 - 45, -h, h, -h / 2 - 90, -h * 1.5]) spots.push([kite.x + dx, kite.y + dy]);
   }
+  if (lesson.kind === 'crack' && cracker) spots.push([kite.x, cracker.y - CRACK_R - 8 - h / 2], [kite.x, cracker.y + CRACK_R + 8 + h / 2]);
   spots.sort((a, b) => Math.hypot(a[0] - kite.x, a[1] - kite.y) - Math.hypot(b[0] - kite.x, b[1] - kite.y));
   const beside = spots.length;
   spots.push([view.left + w / 2 + 6, 100 + h / 2], [view.right - w / 2 - 6, 100 + h / 2]);
@@ -1660,7 +1694,7 @@ function drawCracker() {
     ctx.fillStyle = 'rgba(255, 120, 30, 0.45)'; ctx.fillRect(x - CRACK_R, y + CRACK_R - 2 * CRACK_R * age / CRACK_WARN, 2 * CRACK_R, 2 * CRACK_R);
     ctx.restore();
     ring(); ctx.setLineDash([9, 6]); outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx)); ctx.setLineDash([]);
-    text('Firecracker!', y - CRACK_R - 9, 15, '#fff', x);
+    if (lesson?.kind !== 'crack' || !lesson.slow) text('Firecracker!', y - CRACK_R - 9, 15, '#fff', x); // the lesson says it larger
     if (!calm.matches) { const from = takeoff(); drawTrail(x, y, age, from); drawRocket(x, y, age, from); }
   } else { // deadly: the edge stays drawn
     ring(); outlined('#ff8c2e', Math.max(2.5, 2.5 * cssPx));

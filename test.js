@@ -1856,6 +1856,96 @@ const assert = require('assert');
   }, 'reduced motion');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
+  // The first firecracker a player ever sees is explained: slowed while the kite is in the
+  // circle, with an arrow out. Once is enough, and it is remembered.
+  const spark = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  spark.on('pageerror', e => errors.push(e.message));
+  const openSpark = async page_ => {
+    await page_.goto('file://' + __dirname + '/index.html');
+    await page_.evaluate(() => {
+      window.tick = frame; frame = () => {}; requestAnimationFrame = () => 0;
+      window.pass = seconds => { for (let i = 0; i < Math.round(seconds * 20); i++) tick(last + 50); };
+      window.fire = (kiteY, y) => { reset(); state = 'play'; held = false; best = score = 25; bossNext = 1e9; spawnIn = 1e9; kite.y = kiteY; kite.vy = 0; cracker = { x: KITE_X, y, age: 0 }; };
+      const real = step; window.at = 0; step = () => { kite.y = at || kite.y; kite.vy = 0; real(); kite.y = at || kite.y; };
+      window.look = () => {
+        const list = [], fill = ctx.fillText, arrow = drawArrow, ways = [];
+        ctx.fillText = function (s) { if (parseFloat(this.font.match(/([\d.]+)px/)[1]) >= LESSON_SIZE && !/^\d+$/.test(s)) list.push(String(s)); fill.apply(this, arguments); };
+        drawArrow = (x, y, way) => { ways.push(way); arrow(x, y, way); };
+        draw(); ctx.fillText = fill; drawArrow = arrow;
+        const from = cracker ? cracker.age : 0; pass(0.3);
+        return { words: list.join(' '), ways: ways.join(), pace: cracker ? +((cracker.age - from) / 0.3).toFixed(1) : null };
+      };
+    });
+  };
+  await openSpark(spark);
+  const taught_ = await spark.evaluate(() => {
+    const out = {};
+    fire(at = 300, 320); pass(0.1); out.first = look(); pass(0.6); out.stays = look(); out.saved = localStorage.getItem('rooftopKite.firecrackerSeen');
+    at = 150; pass(0.1); out.out = look(); at = 320; pass(0.1); out.back = look(); at = 150; pass(5); out.gone = lesson;
+    fire(at = 300, 320); pass(0.1); out.second = look();
+    return out;
+  });
+  await openSpark(spark);
+  taught_.reloaded = await spark.evaluate(() => { fire(at = 300, 320); pass(0.1); const seen = look(); localStorage.clear(); return seen; });
+  await openSpark(spark);
+  Object.assign(taught_, await spark.evaluate(() => {
+    fire(at = 340, 320); pass(0.1); const below = look(); at = 280; pass(0.1); const crossed = look();
+    localStorage.clear(); return { below, crossed };
+  }));
+  await openSpark(spark);
+  Object.assign(taught_, await spark.evaluate(() => {
+    fire(at = 120, 300); pass(0.1); const clear = look(); pass(1.2); const clearLater = look(); // already out of it
+    state = 'over'; hit = null; pass(0.1); const dead = lesson; press(); release();
+    return { clear, clearLater, dead, tap: state };
+  }));
+  const shown_ = way => ({ words: 'FIRECRACKER! Get out of the circle', ways: String(way), pace: 0.3 });
+  const gone_ = { words: '', ways: '', pace: 1 }, told_ = JSON.stringify(taught_);
+  assert.deepStrictEqual(taught_, { first: shown_(-1), stays: shown_(-1), saved: '1', out: gone_, back: shown_(-1), gone: null, second: gone_,
+    reloaded: gone_, below: shown_(1), crossed: shown_(-1), clear: shown_(-1), clearLater: gone_, dead: null, tap: 'play' }, told_);
+  // It never covers the circle, and the strings and kites are drawn over it and the arrow.
+  const clearOf = [];
+  for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1280, height: 720 }]) {
+    await spark.setViewportSize(size);
+    await openSpark(spark);
+    clearOf.push(await spark.evaluate(() => {
+      resize();
+      const fill = ctx.fillText, lessonDraw = drawLesson, stringDraw = string;
+      let looked = 0, bad = 0;
+      for (const y of [225, 260, 300, 340, 390]) for (const off of [-60, -30, 0, 30, 60]) {
+        const boxes = [], order = [];
+        fire(at = y + off, y); lesson = { kind: 'crack', age: 0, way: off > 0 ? 1 : -1, slow: true };
+        string = (...a) => { order.push('string'); stringDraw(...a); };
+        drawLesson = () => {
+          order.push('lesson');
+          ctx.fillText = function (s, x, y) { const m = this.measureText(s); boxes.push([x - m.width / 2, x + m.width / 2, y - m.actualBoundingBoxAscent, y + m.actualBoundingBoxDescent]); fill.apply(this, arguments); };
+          lessonDraw(); ctx.fillText = fill;
+        };
+        draw(); looked++;
+        const onRing = boxes.some(([l, r, t, b]) => Math.hypot(Math.max(l - cracker.x, 0, cracker.x - r), Math.max(t - cracker.y, 0, cracker.y - b)) < CRACK_R);
+        const off_ = boxes.some(([l, r, t, b]) => l < view.left || r > view.right || t < view.top || b > ROOF);
+        if (boxes.length !== 3 || onRing || off_ || order.join() !== 'lesson,string') bad++;
+        drawLesson = lessonDraw; string = stringDraw;
+      }
+      return [looked, bad];
+    }));
+  }
+  assert.deepStrictEqual(clearOf, Array(3).fill([25, 0]), 'on screen, clear of the circle, under the string');
+  const arrowStill = () => spark.evaluate(() => {
+    const paint = () => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); drawArrow(100, 100, -1); return ctx.getImageData(60, 20, 80, 160).data.join(); };
+    air = 0; const one = paint(); air = 0.2; return one === paint();
+  });
+  assert.strictEqual(await arrowStill(), false, 'the arrow nudges');
+  await spark.emulateMedia({ reducedMotion: 'reduce' });
+  assert.strictEqual(await arrowStill(), true, 'reduced motion: it holds still');
+  await spark.close();
+  // Storage that fails: still explained once, and nothing breaks.
+  const locked_ = await browser.newPage();
+  locked_.on('pageerror', e => errors.push(e.message));
+  await locked_.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } }));
+  await openSpark(locked_);
+  assert.deepStrictEqual(await locked_.evaluate(() => [1, 2].map(() => { fire(at = 300, 320); pass(0.1); return look().pace; })), [0.3, 1], 'once a visit without storage');
+  await locked_.close();
+
   // Every screen: filled edge to edge, nothing stretched, same game, readable text.
   const SCREENS = [[390, 844], [820, 1180], [1180, 820], [800, 450], [1920, 1080]];
   const results = [];
