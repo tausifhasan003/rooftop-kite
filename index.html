@@ -1336,7 +1336,7 @@ function coach(dt) {
   const close = rivals.filter(nearMe), red = close.some(r => r.vy < 0);
   const show = kind => { if (lesson?.kind !== kind) { lesson = { kind, age: 0, held: false }; taught[kind] = true; } };
   if (!taught.hold) { if (close.length) show('hold'); }
-  else if (red) show(!held && !taught.blue ? 'blue' : 'red'); // the first let-go near a red rival
+  else if (red) show(!rising() && !taught.blue ? 'blue' : 'red'); // the first time my kite turns blue near a red rival
   else lesson = null;
 }
 const pace = () => !lesson || lesson.kind === 'red' || lesson.slow === false ? 1 : SLOW;

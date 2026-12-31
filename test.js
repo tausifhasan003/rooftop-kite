@@ -906,6 +906,26 @@ const assert = require('assert');
   assert(lessons.holding.words === HOLD && lessons.holdingDone.words === RED, `already holding, it is still readable: ${schooled}`);
   assert(!lessons.expert.words.includes('HOLD') && !lessons.expert.lesson && lessons.expertPace === 1, `not from a best of 10: ${schooled}`);
   assert(!lessons.dead.lesson && lessons.oneTap === 'play' && lessons.cleared === null, `gone on death, one tap restarts: ${schooled}`);
+  // "Blue = DANGER" waits until my kite is blue: after I let go it still climbs, yellow, for a moment.
+  const turn = await learner.evaluate(() => {
+    const meets = crossing, real = step; crossing = () => null; // a rival that stays red beside me, never cut
+    step = () => { real(); for (const r of rivals) r.vy = -40; };
+    const colour = () => { let mine; const cord = string; string = (a, ...rest) => { if (a === ANCHOR) mine = rest[2]; cord(a, ...rest); }; draw(); string = cord; return mine; };
+    const watch = frames => Array.from({ length: frames }, () => { const from = elapsed; tick(last + 50); return { colour: colour(), lesson: lesson && lesson.kind, pace: (elapsed - from) / 0.05 }; });
+    const begin = y => { start(0, true); taught.hold = true; kite.y = y; rivals = [{ x: KITE_X + 100, base: 120, y: 120, vy: -40, vx: 0, amp: 0, w: 0, t: 0, cut: false }]; };
+    begin(400); kite.vy = -200; watch(2); held = false; const released = watch(24);
+    begin(TOP); const pinned = watch(20); // held against the ceiling until it turns blue by itself
+    crossing = meets; step = real; reset();
+    return { released, pinned };
+  });
+  for (const [how, frames] of Object.entries(turn)) {
+    const shown = frames.findIndex(f => f.lesson === 'blue'), blue = frames.findIndex(f => f.colour === '#4fc3f7');
+    const slow = frames.slice(shown + 1, shown + 11), pace = slow.reduce((sum, f) => sum + f.pace, 0) / slow.length;
+    const seen = `${how}: blue kite from frame ${blue}, message from frame ${shown}, pace ${pace.toFixed(2)}`;
+    assert(blue >= 3 && shown === blue + 1, `the message comes as the kite turns blue, not before: ${seen}`);
+    assert(frames.slice(0, shown).every(f => f.pace > 0.9) && Math.abs(pace - 0.3) < 0.05, `full speed until then, slow to be read: ${seen}`);
+  }
+
   // Never over a string or a kite: drawn under them all, and beside them where there is room.
   const placed = await learner.evaluate(() => {
     let dice = 5; Math.random = () => (dice = dice * 16807 % 2147483647) / 2147483647;
