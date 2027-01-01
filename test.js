@@ -2347,6 +2347,30 @@ const assert = require('assert');
   }), 'less sharp, but the same size, words and all');
   await slow.close();
 
+  // TEMPORARY, goes with meter.js: the stutter meter is in the page made for the link and nowhere else.
+  const built = require('os').tmpdir() + '/kite-meter.html';
+  require('child_process').execFileSync(process.execPath, [__dirname + '/meter.js', built]);
+  const metered = await browser.newPage({ viewport: { width: 744, height: 1133 }, deviceScaleFactor: 2 });
+  metered.on('pageerror', e => errors.push(e.message));
+  await metered.addInitScript(() => { window.queue = []; window.requestAnimationFrame = f => queue.push(f); });
+  await metered.goto('file://' + __dirname + '/index.html');
+  assert.strictEqual(await metered.evaluate(() => !!document.getElementById('meter')), false, 'no meter in the game itself');
+  await metered.goto('file://' + built);
+  const read = await metered.evaluate(() => {
+    let at = 10000; const pump = ms => { at += ms; for (const f of queue.splice(0)) { kite.y = 300; kite.vy = 0; spawnIn = 1e9; f(at); } };
+    reset(); state = 'play'; best = 100; last = at; acc = DT / 2;
+    for (let i = 0; i < 120; i++) pump(1000 / 60);
+    pump(100);
+    for (let i = 0; i < 30; i++) pump(1000 / 60);
+    const text = document.getElementById('meter').innerText;
+    return { text, touches: getComputedStyle(document.getElementById('meter')).pointerEvents };
+  });
+  assert(/fps \d+/.test(read.text) && /worst 100 ms/.test(read.text), `frame times: ${read.text}`);
+  assert(/steps 5 s: 2\u00d71[345]\d 12\u00d71$/m.test(read.text), `steps in each frame: ${read.text}`); // 100 ms is 12 steps
+  assert(read.text.includes('canvas 1488x2266') && read.text.includes('2x, step 1 of 3'), `sharpness: ${read.text}`);
+  assert.strictEqual(read.touches, 'none', 'touches go through to the game');
+  await metered.close();
+
   const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });
   await big.goto('file://' + __dirname + '/index.html');
   assert(await big.evaluate(() => canvas.width * canvas.height < 4.1e6 && canvas.width >= innerWidth), 'big monitors: pixels capped');
