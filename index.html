@@ -1550,7 +1550,7 @@ function drawBoss(k, signal, angle, phase, max) { // max: its hearts, which say 
 }
 // Where they are pinned: left of the score, clear of the mute button.
 const heartPinX = max => W / 2 - 56 - 10.5 * max, HEART_Y = 35;
-const HEART_FLY = 0.5, HEART_BOW = 30; // seconds of the warning spent flying there, and how far the path bows
+const HEART_FLY = 1.2, HEART_BOW = 30; // seconds of the warning spent flying there, and how far the path bows
 function drawHearts(x, y, left, max) {
   for (let i = 0; i < max; i++) {
     const cx = x + (i - (max - 1) / 2) * 21;

@@ -1631,7 +1631,7 @@ const assert = require('assert');
   assert.deepStrictEqual([pins.attack, pins.elsewhere, pins.back, pins.dead], [row(5), row(5), row(4), row(4)], `pinned beside the score: ${pinShown}`);
   assert.deepStrictEqual([pins.restarted, pins.beaten], [[], []], `gone after a restart or a win: ${pinShown}`);
 
-  // In the warning's last half second those same hearts fly to their place: one set, no jump.
+  // For the last 1.2 s of the warning those same hearts fly to their place: one set, no jump.
   const flight = () => page.evaluate(() => {
     const frames = [], real = drawHearts;
     let calls = [];
@@ -1660,7 +1660,7 @@ const assert = require('assert');
       assert(run.every(f => f.calls.length === 1), told('one set of hearts in every frame, never two'));
       assert.strictEqual(charged, 241, told('the boss charges after two seconds, as before'));
       const at = run.map(f => f.calls[0]), warn = run.filter(f => f.phase === 'warn');
-      assert(warn.filter(f => f.wait > 0.5).every(f => `${f.calls[0]}` === `${home}`), told('still under the title until the last half second'));
+      assert(warn.filter(f => f.wait > 1.2).every(f => `${f.calls[0]}` === `${home}`), told('still under the title until the last 1.2 s'));
       assert(run.filter(f => f.phase === 'attack').every(f => `${f.calls[0]}` === `${pin}`), told('beside the score from the charge on'));
       if (calm) {
         assert.deepStrictEqual([...new Set(at.map(String))], [`${home}`, `${pin}`], told('a plain switch, no flying'));
@@ -1668,7 +1668,7 @@ const assert = require('assert');
       }
       const moves = at.slice(1).map((p, i) => Math.hypot(p[0] - at[i][0], p[1] - at[i][1])).filter(d => d > 1e-9);
       const longest = Math.max(...moves);
-      assert(moves.length >= 25 && longest < 14, told(`no jump: ${moves.length} moves, the longest ${longest.toFixed(1)}`));
+      assert(moves.length >= 68 && moves.length <= 73 && longest < 6, told(`no jump: ${moves.length} moves, the longest ${longest.toFixed(1)}`));
       assert(moves[0] < longest / 4 && moves.at(-1) < longest / 4, told(`eased in and out: ${moves[0].toFixed(1)} and ${moves.at(-1).toFixed(1)}`));
       assert(at.slice(1).every((p, i) => p[1] <= at[i][1]), told('always on the way up'));
       // How far the path bows from the straight line between its ends.
