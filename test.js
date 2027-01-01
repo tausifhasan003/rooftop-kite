@@ -2284,6 +2284,69 @@ const assert = require('assert');
   for (const [i, when] of [[1, 'in play'], [3, 'during the freeze'], [5, 'on the cut screen']]) assert(seen[i].sky !== seen[i - 1].sky, `clouds and birds move ${when}`);
   await still.close();
 
+  // Speed on tablets. The sky is a stretched strip, painted again only when it changes: the same
+  // colours a gradient over the whole screen would give, without one made every frame.
+  const pad = await browser.newPage({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
+  pad.on('pageerror', e => errors.push(e.message));
+  await pad.goto('file://' + __dirname + '/index.html');
+  const skies = await pad.evaluate(() => {
+    frame = () => {}; reset(); drawClouds = () => {};
+    let made = 0; const real = ctx.createLinearGradient;
+    ctx.createLinearGradient = (...a) => { made++; return real.apply(ctx, a); };
+    const right = () => { // the sky beside the play, top to horizon, against a gradient painted here
+      const ref = document.createElement('canvas'); ref.width = 1; ref.height = canvas.height;
+      const g = ref.getContext('2d'), sky = g.createLinearGradient(0, 0, 0, offY + ROOF * scale);
+      skyColors(skyAt).forEach((color, i) => sky.addColorStop([0, 0.6, 1][i], color));
+      g.fillStyle = sky; g.fillRect(0, 0, 1, canvas.height);
+      const want = g.getImageData(0, 0, 1, canvas.height).data;
+      let worst = 0;
+      for (const x of [0, canvas.width - 1]) {
+        const got = ctx.getImageData(x, 0, 1, canvas.height).data;
+        for (let i = 0; i < canvas.height * 0.4 * 4; i += 4) for (let c = 0; c < 4; c++) worst = Math.max(worst, Math.abs(got[i + c] - want[i + c]));
+      }
+      return worst;
+    };
+    const out = [];
+    for (const at of [0, 0.5, 1, 2]) { skyAt = at; draw(); out.push(right()); }
+    made = 0; for (let i = 0; i < 5; i++) draw();
+    return { off: out, madeInFiveFrames: made };
+  });
+  assert(skies.off.every(d => d <= 2), `sky colours as before: ${skies.off}`);
+  assert.strictEqual(skies.madeInFiveFrames, 0, 'no gradient made while the sky is not changing');
+  await pad.setViewportSize({ width: 1180, height: 820 });
+  assert(await pad.evaluate(() => { resize(); draw(); return ctx.getImageData(canvas.width - 1, canvas.height >> 2, 1, 1).data[3]; }) === 255, 'and it fills a turned screen');
+  await pad.close();
+
+  // When most frames of a stretch of play run late, fewer pixels are drawn: 2x, then 1.5x, then 1.25x.
+  const slow = await browser.newPage({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
+  slow.on('pageerror', e => errors.push(e.message));
+  const widths = async (...stretches) => { // [milliseconds a frame, frames, state]; the canvas width after each
+    await slow.goto('file://' + __dirname + '/index.html');
+    return slow.evaluate(stretches => {
+      const tick = frame; frame = () => {}; requestAnimationFrame = () => 0;
+      reset(); last = 0; let at = 0;
+      return stretches.map(([ms, frames, now = 'play']) => {
+        for (let i = 0; i < frames; i++) { state = now; kite.y = 300; kite.vy = 0; spawnIn = 1e9; tick(at += typeof ms === 'number' ? ms : ms[i % ms.length]); }
+        return canvas.width;
+      });
+    }, stretches);
+  };
+  assert.deepStrictEqual(await widths([16.7, 600]), [1640], 'a fast tablet stays sharp');
+  assert.deepStrictEqual(await widths([[...Array(9).fill(16.7), 60], 600]), [1640], 'the odd late frame changes nothing');
+  assert.deepStrictEqual(await widths([40, 300, 'ready'], [40, 300, 'over'], [3000, 100]), [1640, 1640, 1640], 'nor do frames outside play, or pauses');
+  assert.deepStrictEqual(await widths([25, 60], [25, 60], [16.7, 600]), [1230, 1025, 1025], 'late frames: down a step, then another, and no further');
+  assert.deepStrictEqual(await widths([25, 60], [16.7, 600]), [1230, 1230], 'one step is enough if it helps');
+  assert.deepStrictEqual(await widths([33.4, 60], [33.4, 60], [33.4, 60], [33.4, 600]), [1230, 1025, 1640, 1640],
+    'no faster with fewer pixels (a 30 a second screen, as in Low Power Mode): sharp again, for good');
+  await widths([25, 120]); // down to the bottom step
+  assert(await slow.evaluate(() => {
+    let least = 99; const fill = ctx.fillText;
+    ctx.fillText = function (s) { least = Math.min(least, parseFloat(this.font.match(/([\d.]+)px/)[1]) * scale / (canvas.width / canvas.clientWidth)); fill.apply(this, arguments); };
+    reset(); draw(); ctx.fillText = fill;
+    return least >= MIN_TEXT - 0.1 && canvas.getBoundingClientRect().width === innerWidth;
+  }), 'less sharp, but the same size, words and all');
+  await slow.close();
+
   const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });
   await big.goto('file://' + __dirname + '/index.html');
   assert(await big.evaluate(() => canvas.width * canvas.height < 4.1e6 && canvas.width >= innerWidth), 'big monitors: pixels capped');

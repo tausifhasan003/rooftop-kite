@@ -543,9 +543,13 @@ let scale = 1, offX = 0, offY = 0;
 const view = { left: 0, right: W, top: 0 }; // edges of the screen, in world units
 let cssPx = 1; // world units per CSS pixel
 
+// Pixels drawn per CSS pixel at most. A device too slow for the first drops to the next (judge).
+const SHARPNESS = [2, 1.5, 1.25];
+let sharpness = 0;
+
 function resize() {
-  // At most 2x, and about 4 million pixels on big sharp monitors: all of them repaint every frame.
-  const dpr = Math.min(window.devicePixelRatio || 1, 2,
+  // About 4 million pixels on big sharp monitors: all of them repaint every frame.
+  const dpr = Math.min(window.devicePixelRatio || 1, SHARPNESS[sharpness],
     Math.max(1, Math.sqrt(4e6 / (canvas.clientWidth * canvas.clientHeight || 1))));
   canvas.width = canvas.clientWidth * dpr;
   canvas.height = canvas.clientHeight * dpr;
@@ -578,6 +582,23 @@ const mix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(
 function skyColors(at) {
   const i = Math.min(Math.floor(at), SKIES.length - 2);
   return SKIES[i].map((c, k) => mix(c, SKIES[i + 1][k], at - i));
+}
+
+// The sky is the same all the way across, so one column of it is painted and stretched over the
+// screen: a gradient filling every pixel each frame was the biggest cost on a tablet.
+const SKY = document.createElement('canvas');
+SKY.width = 1;
+let skyShown = ''; // the colours and size it was painted for
+function drawSky() {
+  const colors = skyColors(skyAt), horizon = offY + ROOF * scale, wanted = `${colors} ${horizon} ${canvas.height}`;
+  if (wanted !== skyShown) {
+    skyShown = wanted;
+    SKY.height = canvas.height;
+    const g = SKY.getContext('2d'), sky = g.createLinearGradient(0, 0, 0, horizon);
+    colors.forEach((color, i) => sky.addColorStop([0, 0.6, 1][i], color));
+    g.fillStyle = sky; g.fillRect(0, 0, 1, SKY.height);
+  }
+  ctx.drawImage(SKY, 0, 0, canvas.width, canvas.height); // opaque, so nothing needs clearing first
 }
 
 function outlined(color, width) {
@@ -1769,12 +1790,10 @@ function drawUnlock() {
 
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  drawSky();
   ctx.setTransform(scale, 0, 0, scale, offX, offY);
   ctx.save();
-  const sky = ctx.createLinearGradient(0, view.top, 0, ROOF);
-  skyColors(skyAt).forEach((color, i) => sky.addColorStop([0, 0.6, 1][i], color));
-  ctx.fillStyle = sky; ctx.fillRect(view.left, view.top, view.right - view.left, H - view.top);
   drawAside();
   drawClouds();
   drawWind();
@@ -1986,8 +2005,28 @@ addEventListener('keydown', e => { if (e.code === 'Space' && e.target !== muteBu
 addEventListener('keyup', e => { if (e.code === 'Space') release(); });
 addEventListener('resize', resize);
 
+// If most frames in a stretch of play run late, draw fewer pixels: the same picture, less sharp.
+// If even the fewest are no faster, something else is holding the frames back, such as a screen
+// kept to 30 a second to save power, so sharpness comes back and stays.
+const LATE = 0.021, STRETCH = 60; // seconds a frame; frames
+let judged = 0, late = 0, spent = 0, wasAverage = 0, judging = true;
+function judge(seconds) {
+  if (!judging || state !== 'play' || seconds > 0.25) return; // a pause or another tab says nothing
+  judged++; spent += seconds; if (seconds > LATE) late++;
+  if (judged < STRETCH) return;
+  const average = spent / judged, slow = late > judged / 2;
+  judged = late = spent = 0;
+  if (!slow) return;
+  const next = SHARPNESS[sharpness + 1];
+  if (next && canvas.width > canvas.clientWidth * next) { wasAverage = wasAverage || average; sharpness++; }
+  else if (wasAverage && average > wasAverage * 0.9) { sharpness = 0; judging = false; }
+  else return;
+  resize();
+}
+
 let last = performance.now(), acc = 0;
 function frame(now) {
+  judge(Math.max(now - last, 0) / 1000);
   const dt = Math.min(Math.max(now - last, 0) / 1000, 0.1);
   coach(dt);
   acc += dt * pace();
