@@ -1604,6 +1604,33 @@ const assert = require('assert');
   });
   assert.deepStrictEqual(beaten_, { tried: 300, stuck: [], whole: [] }, 'a perfect player can always beat the boss');
 
+  // Its hearts are pinned left of the score, from its first charge until it is beaten or a restart.
+  const pins = await page.evaluate(() => {
+    const look = () => {
+      const real = drawHearts, fill = ctx.fillText, hearts = []; let score_;
+      drawHearts = (...a) => { hearts.push(a); real(...a); };
+      ctx.fillText = function (w, x, y) { if (String(w) === String(score) && y === 45) score_ = x - this.measureText(w).width / 2; fill.apply(this, arguments); };
+      draw(); drawHearts = real; ctx.fillText = fill;
+      // [x, y, left, max], and whether the row ends short of the score and starts on screen.
+      return hearts.map(([x, y, left, max]) => [x, y, left, max, x + 10.5 * max + 3 < score_ && x - 10.5 * max - 3 > view.left]);
+    };
+    const boss_ = (phase, hearts, x, y) => { boss = { phase, hearts, max: 5, taken: 5 - hearts, x, y, vy: 0, cut: false }; };
+    const out = {};
+    reset(); state = 'play'; score = 9999; bossNext = 30;
+    boss_('warn', 5, 390, 250); out.warn = look();
+    boss_('attack', 5, 300, 250); out.attack = look(); boss_('attack', 5, 40, 70); out.elsewhere = look();
+    boss_('back', 4, 330, 300); out.back = look();
+    state = 'over'; hit = { x: 100, y: 400 }; out.dead = look();
+    reset(); state = 'play'; out.restarted = look();
+    score = 30; bossNext = 30; boss_('attack', 1, KITE_X + 40, 250); boss.max = 3; boss = null; out.beaten = look();
+    reset();
+    return out;
+  });
+  const row = left => [[360 / 2 - 56 - 10.5 * 5, 35, left, 5, true]], pinShown = JSON.stringify(pins);
+  assert.deepStrictEqual(pins.warn, [[360 / 2, 222, 5, 5, false]], `the warning as it was, and nothing pinned yet: ${pinShown}`);
+  assert.deepStrictEqual([pins.attack, pins.elsewhere, pins.back, pins.dead], [row(5), row(5), row(4), row(4)], `pinned beside the score: ${pinShown}`);
+  assert.deepStrictEqual([pins.restarted, pins.beaten], [[], []], `gone after a restart or a win: ${pinShown}`);
+
   // Its sounds, and reduced motion: no flapping, no pulse, no paper rain.
   const bossLooks = () => page.evaluate(() => {
     reset(); state = 'play';

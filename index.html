@@ -1567,13 +1567,8 @@ function drawBossNews() {
     ctx.globalAlpha = 1;
   }
   if (!boss || boss.phase === 'warn') return;
-  const half = 10.5 * boss.max + 4;
-  let x = Math.max(view.left + half, Math.min(view.right - half, boss.x)), y = boss.y - 55;
-  if (y < 118) { // high up: beside it, on the side away from its string, and not in its tails
-    x = boss.x - 40 - 2 * half > view.left ? boss.x - 40 - half : Math.min(view.right - half, boss.x + 40 + half);
-    y = Math.max(112, boss.y);
-  }
-  drawHearts(x, y, boss.hearts, boss.max);
+  // Pinned left of the score, clear of the mute button, from its first charge until it is beaten.
+  drawHearts(W / 2 - 56 - 10.5 * boss.max, 35, boss.hearts, boss.max);
 }
 
 // News of it, under the roof line; where it was cut, its points rise and stars fly.
