@@ -2515,6 +2515,16 @@ const assert = require('assert');
   await site.keyboard.up('Space');
   await site.waitForTimeout(400);
   assert.strictEqual(await site.evaluate(() => scrollY), 0, 'framed: Space does not scroll the page around');
+  // A frame only hears the mouse let go outside it if the press captured the pointer. A scripted
+  // mouse can't drag out of an isolated frame, so this checks the capture.
+  await frame.evaluate(() => { reset(); addEventListener('gotpointercapture', () => window.captured = true, true); });
+  await site.mouse.move(450, 200);
+  await site.mouse.down();
+  await site.mouse.move(460, 210); // capture is taken up with the next pointer event
+  await site.waitForTimeout(100);
+  assert.deepStrictEqual(await frame.evaluate(() => [held, !!window.captured]), [true, true], 'framed: a press holds and captures the mouse');
+  await site.mouse.up();
+  assert.strictEqual(await frame.evaluate(() => held), false, 'framed: and letting go releases');
   await site.close(); inner.close(); outer.close();
 
   assert.deepStrictEqual(errors, []);
