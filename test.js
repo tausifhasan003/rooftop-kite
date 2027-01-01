@@ -1631,6 +1631,54 @@ const assert = require('assert');
   assert.deepStrictEqual([pins.attack, pins.elsewhere, pins.back, pins.dead], [row(5), row(5), row(4), row(4)], `pinned beside the score: ${pinShown}`);
   assert.deepStrictEqual([pins.restarted, pins.beaten], [[], []], `gone after a restart or a win: ${pinShown}`);
 
+  // In the warning's last half second those same hearts fly to their place: one set, no jump.
+  const flight = () => page.evaluate(() => {
+    const frames = [], real = drawHearts;
+    let calls = [];
+    drawHearts = (x, y, left, max) => { calls.push([x, y]); real(x, y, left, max); };
+    const runs = {};
+    for (const hearts of [3, 5]) {
+      reset(); state = 'play'; score = 30; bossNext = 30; bosses = hearts - 3;
+      let steps = 0, charged = 0;
+      const one = () => { step(); steps++; kite.y = 300; kite.vy = 0; if (boss?.phase === 'attack') charged ||= steps - 1; };
+      const run = [];
+      one();
+      while (!charged || steps < charged + 20) { // as at 60 frames a second
+        calls = []; draw(); run.push({ phase: boss.phase, wait: boss.wait, calls, left: view.left });
+        one(); one();
+      }
+      runs[hearts] = { run, charged };
+    }
+    drawHearts = real; reset();
+    return runs;
+  });
+  for (const calm of [false, true]) {
+    await page.emulateMedia({ reducedMotion: calm ? 'reduce' : 'no-preference' });
+    for (const [hearts, { run, charged }] of Object.entries(await flight())) {
+      const told = what => `${what} (${hearts} hearts${calm ? ', reduced motion' : ''})`;
+      const home = [180, 222], pin = [180 - 56 - 10.5 * hearts, 35];
+      assert(run.every(f => f.calls.length === 1), told('one set of hearts in every frame, never two'));
+      assert.strictEqual(charged, 241, told('the boss charges after two seconds, as before'));
+      const at = run.map(f => f.calls[0]), warn = run.filter(f => f.phase === 'warn');
+      assert(warn.filter(f => f.wait > 0.5).every(f => `${f.calls[0]}` === `${home}`), told('still under the title until the last half second'));
+      assert(run.filter(f => f.phase === 'attack').every(f => `${f.calls[0]}` === `${pin}`), told('beside the score from the charge on'));
+      if (calm) {
+        assert.deepStrictEqual([...new Set(at.map(String))], [`${home}`, `${pin}`], told('a plain switch, no flying'));
+        continue;
+      }
+      const moves = at.slice(1).map((p, i) => Math.hypot(p[0] - at[i][0], p[1] - at[i][1])).filter(d => d > 1e-9);
+      const longest = Math.max(...moves);
+      assert(moves.length >= 25 && longest < 14, told(`no jump: ${moves.length} moves, the longest ${longest.toFixed(1)}`));
+      assert(moves[0] < longest / 4 && moves.at(-1) < longest / 4, told(`eased in and out: ${moves[0].toFixed(1)} and ${moves.at(-1).toFixed(1)}`));
+      assert(at.slice(1).every((p, i) => p[1] <= at[i][1]), told('always on the way up'));
+      // How far the path bows from the straight line between its ends.
+      const bow = Math.max(...at.map(([x, y]) => Math.abs((pin[0] - home[0]) * (home[1] - y) - (home[0] - x) * (pin[1] - home[1])) / Math.hypot(pin[0] - home[0], pin[1] - home[1])));
+      assert(bow > 12 && bow < 40, told(`a slight curve: ${bow.toFixed(1)}`));
+      assert(run.every(f => f.calls[0][0] - 10.5 * hearts - 3 > f.left), told('never off the screen'));
+    }
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
   // Its sounds, and reduced motion: no flapping, no pulse, no paper rain.
   const bossLooks = () => page.evaluate(() => {
     reset(); state = 'play';
