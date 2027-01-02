@@ -117,9 +117,9 @@ const assert = require('assert');
   const at = () => page.evaluate(() => [state, kite.x, kite.y, clock]);
 
   await page.evaluate(() => reset());
-  const named = async () => { const said = await shown(); return ['Chader Ghuri', 'Rooftop Kite Fight'].filter(line => said.includes(line)).length; };
-  assert.strictEqual(await page.title(), 'Chader Ghuri: Rooftop Kite Fight', 'name in the tab');
-  assert((await page.getAttribute('meta[name="claude:search"]', 'content')).startsWith('Chader Ghuri: Rooftop Kite Fight is'), 'name in the description');
+  const named = async () => { const said = await shown(); return ['Chader Ghuri', 'Kite Fight'].filter(line => said.includes(line)).length; };
+  assert.strictEqual(await page.title(), 'Chader Ghuri: Kite Fight', 'name in the tab');
+  assert((await page.getAttribute('meta[name="claude:search"]', 'content')).startsWith('Chader Ghuri: Kite Fight is'), 'name in the description');
   assert.strictEqual(await named(), 2, 'name on the start screen');
   await page.evaluate(() => { state = 'play'; });
   assert.strictEqual(await named(), 0, 'name gone in play');
