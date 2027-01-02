@@ -1064,7 +1064,7 @@ const SKIN = '#b9784f', SHADE = '#96603f';
 // what else sets it apart. None of them is my kite's yellow or blue.
 const OUTFITS = [
   { shirt: '#f4efe2', far: '#cfc8b8', lungi: '#3f8f7a', farLungi: '#2f7262', scarf: '#e0523f' },
-  { shirt: '#c8433a', far: '#9c322c', lungi: '#f4efe2', farLungi: '#cfc8b8', scarf: '#2f7262', hem: true },
+  { shirt: '#c8433a', far: '#9c322c', lungi: '#f4efe2', farLungi: '#cfc8b8', scarf: '#2f7262', tunic: true },
   { shirt: '#f4efe2', far: '#cfc8b8', lungi: '#4a4560', farLungi: '#35314a', scarf: '#e0523f', cap: '#ffffff' },
   { shirt: '#f4efe2', far: '#cfc8b8', lungi: '#c8433a', farLungi: '#9c322c', scarf: '#c8433a', band: '#e0523f', garland: '#ff8c2e' },
 ];
@@ -1179,13 +1179,36 @@ function drawRoof() {
 
 const REEL = { x: ANCHOR.x + 18, y: FLOOR - 11 };
 
+// One piece of cloth from the shoulders to just above the knees. The top leans with the trunk and
+// the skirt hangs over the thighs, so it bends at the hips as he does.
+function drawTunic({ shoulder, hip, lean, nearLeg, farLeg }, color) {
+  const back = towards(nearLeg.top, nearLeg.knee, 0.85), front = towards(farLeg.top, farLeg.knee, 0.85);
+  const side = (x, seat, hem) => [offset(shoulder, x, 6, lean), offset(hip, x, -8, lean), offset(hip, seat, -1, lean), hem];
+  const [a, b, c, d] = side(-7.5, -12, { x: back.x - 6, y: back.y + 1 }), [e, f, g, h] = side(7.5, 15, { x: front.x + 5.5, y: front.y + 1 });
+  const neck = [offset(shoulder, -7.5, -4, lean), offset(shoulder, 7.5, -4, lean)];
+  blob(color, () => {
+    ctx.lineJoin = 'round';
+    ctx.moveTo(a.x, a.y); ctx.bezierCurveTo(neck[0].x, neck[0].y, neck[1].x, neck[1].y, e.x, e.y);
+    ctx.bezierCurveTo(f.x, f.y, g.x, g.y, h.x, h.y);
+    ctx.quadraticCurveTo((d.x + h.x) / 2, (d.y + h.y) / 2 + 2, d.x, d.y);
+    ctx.bezierCurveTo(c.x, c.y, b.x, b.y, a.x, a.y);
+  });
+  ctx.lineJoin = 'miter';
+}
+
 function drawFlyer() {
   const p = flyerPose(), wear = OUTFITS[outfitFor(best)];
   const drawArm = ({ top, hand, elbow }, skin, sleeve) => {
     limb([skin, 4.5, top, elbow, hand], [sleeve, 6.5, top, towards(top, elbow, 0.75)]);
   };
-  const drawLeg = ({ top, knee, foot }, skin, cloth) => {
-    limb([skin, 5, top, knee, foot], [skin, 4.5, foot, { x: foot.x + 4, y: foot.y + 0.5 }], [cloth, 8, top, towards(top, knee, 0.8)]);
+  const drawLeg = ({ top, knee, foot }, skin, cloth, ...more) => {
+    const hem = wear.tunic ? towards(knee, foot, 0.3) : towards(top, knee, 0.8); // a tunic would hide a short one
+    limb([skin, 5, top, knee, foot], [skin, 4.5, foot, { x: foot.x + 4, y: foot.y + 0.5 }], [cloth, 8, top, towards(top, knee, 0.8), hem], ...more);
+  };
+  // The near arm, its sleeve open into the shirt at the shoulder: no line where they join.
+  const drawNear = () => {
+    drawArm(p.near, SKIN, wear.shirt);
+    ctx.beginPath(); ctx.arc(p.near.top.x, p.near.top.y, 5, 0, Math.PI * 2); ctx.fillStyle = wear.shirt; ctx.fill();
   };
 
   // The natai, the reel the spare string is wound on.
@@ -1203,17 +1226,19 @@ function drawFlyer() {
 
   drawArm(p.far, SHADE, wear.far);
   drawLeg(p.farLeg, SHADE, wear.farLungi);
-  drawLeg(p.nearLeg, SKIN, wear.lungi);
-  limb([wear.shirt, 15, offset(p.shoulder, 0, 5, p.lean), offset(p.hip, 0, -5, p.lean)]);
-  limb([wear.lungi, 9, offset(p.hip, -3.5, -1, p.lean), offset(p.hip, 3.5, -1, p.lean)]); // folded lungi
-  if (wear.hem) limb([wear.shirt, 11, offset(p.hip, 0, -5, p.lean), offset(p.hip, 1, 7, p.lean)]); // a long tunic
+  if (wear.tunic) { drawLeg(p.nearLeg, SKIN, wear.lungi); drawTunic(p, wear.shirt); }
+  else {
+    limb([wear.shirt, 15, offset(p.shoulder, 0, 5, p.lean), offset(p.hip, 0, -5, p.lean)]);
+    // The lungi, folded over at the waist, in one piece with the thigh it wraps.
+    drawLeg(p.nearLeg, SKIN, wear.lungi, [wear.lungi, 9, offset(p.hip, -3.5, -1, p.lean), offset(p.hip, 3.5, -1, p.lean)]);
+  }
+  drawNear();
   limb([wear.scarf, 4.5, offset(p.shoulder, -6, -1, p.lean), offset(p.shoulder, 1, 1.5, p.lean), offset(p.shoulder, 6.5, -1, p.lean)]);
   if (wear.garland) for (const [x, y] of [[-5, 3], [-3, 7.5], [0.5, 10], [4, 7.5], [6, 3]]) {
     const bead = offset(p.shoulder, x, y, p.lean);
     blob(wear.garland, () => ctx.arc(bead.x, bead.y, 2.3, 0, Math.PI * 2));
   }
 
-  if (p.onHead) drawArm(p.near, SKIN, wear.shirt);
   ctx.save();
   ctx.translate(p.skull.x, p.skull.y); ctx.rotate(p.nod);
   blob(SKIN, () => ctx.arc(12, 2, 2.2, 0, Math.PI * 2)); // nose
@@ -1223,7 +1248,10 @@ function drawFlyer() {
     ctx.arc(-0.5, -0.5, 13, Math.PI * 0.78, Math.PI * 1.88);
     ctx.quadraticCurveTo(7, -8.5, 1, -5.5); ctx.quadraticCurveTo(-3, -4, -4, 2); ctx.quadraticCurveTo(-6, 6, -9.5, 8);
   });
-  if (wear.band) limb([wear.band, 3, { x: -11.5, y: -5 }, { x: -4, y: -9 }, { x: 4, y: -9.5 }, { x: 10.5, y: -6.5 }]);
+  if (wear.band) { // goes round his head, so it ends at the edge
+    ctx.save(); ctx.beginPath(); ctx.arc(-0.5, -0.5, 13, 0, Math.PI * 2); ctx.clip();
+    limb([wear.band, 3, { x: -15, y: -3 }, { x: -4, y: -9 }, { x: 4, y: -9.5 }, { x: 14, y: -5.5 }]); ctx.restore();
+  }
   if (wear.cap) blob(wear.cap, () => { ctx.ellipse(-1, -9.5, 10.5, 7, -0.12, Math.PI, 0); ctx.closePath(); });
   blob(SKIN, () => ctx.arc(-3.5, 2.5, 2.6, 0, Math.PI * 2)); // ear
   ctx.fillStyle = '#d8875f'; ctx.beginPath(); ctx.arc(4, 5, 2.2, 0, Math.PI * 2); ctx.fill(); // cheek
@@ -1243,8 +1271,6 @@ function drawFlyer() {
   else { ctx.beginPath(); ctx.ellipse(6.8, -0.5, 1.4, 2.2, 0, 0, Math.PI * 2); ctx.fill(); curve(8, 6, 1.9, 1.6); }
   ctx.lineCap = 'butt';
   ctx.restore();
-
-  if (!p.onHead) drawArm(p.near, SKIN, wear.shirt);
 }
 
 // Drawn after my string, so the fingers close over it and hide where it ends.

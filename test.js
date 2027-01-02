@@ -399,6 +399,38 @@ const assert = require('assert');
   assert.strictEqual(worn[4].look, worn[5].look, 'the last one stays past 500');
   assert.strictEqual(new Set(worn.map(w => w.look)).size, 4, `four looks: ${JSON.stringify(worn)}`);
   assert(worn.every(w => !w.kite.length), `no outfit uses the kite's yellow or blue: ${JSON.stringify(worn)}`);
+  // Clothes are whole pieces, in every pose: no outline crosses the tunic, the lungi from waist to
+  // thigh, or the shoulder where a sleeve begins. The tunic ends above the knees, the headband at the head.
+  const seams = await goals.evaluate(() => {
+    const wrong = [], Z = 4, real = flyerPose;
+    canvas.width = 160 * Z; canvas.height = 130 * Z; // room for a close-up, whatever the screen
+    const poses = { standing: () => { state = 'ready'; }, pulling: () => { state = 'play'; held = true; }, reaching: () => { state = 'play'; held = false; },
+      crashed: () => { state = 'over'; }, cut: () => { state = 'over'; hit = { x: 100, y: 300 }; } };
+    for (const [n, b] of [0, 150, 200, 300].entries()) for (const [pose, set] of Object.entries(poses)) {
+      reset(); best = b; held = false; set(); for (let i = 0; i < 90; i++) animateFlyer(1 / 60);
+      const wear = OUTFITS[n], p = real(), look = () => {
+        ctx.setTransform(Z, 0, 0, Z, 0, 0); ctx.clearRect(0, 0, 200, 200); ctx.translate(60, 110 - FLOOR); drawFlyer();
+        const { data } = ctx.getImageData(0, 0, 160 * Z, 130 * Z);
+        return q => { const i = (Math.round((q.y + 110 - FLOOR) * Z) * 160 * Z + Math.round((q.x + 60) * Z)) * 4; return '#' + [0, 1, 2].map(k => data[i + k].toString(16).padStart(2, '0')).join(''); };
+      };
+      const near = (a, b) => [1, 3, 5].every(k => Math.abs(parseInt(a.slice(k, k + 2), 16) - parseInt(b.slice(k, k + 2), 16)) < 4); // rounding
+      const whole = (at, what, color, from, to) => { for (let t = 0; t <= 1; t += 0.02) { const c = at(towards(from, to, t)); if (!near(c, color)) { wrong.push(`${n} ${pose}: ${what} ${c}`); break; } } };
+      const dressed = look();
+      if (!wear.garland) for (const x of [-3.8, 3.8]) whole(dressed, 'shoulder', wear.shirt, offset(p.near.top, 0, 2.5, p.lean), offset(p.near.top, x, 2.5, p.lean));
+      if (wear.band) for (let x = -20; x < 20; x += 0.25) for (let y = -20; y < 20; y += 0.25) if (Math.hypot(x, y) > 14 && dressed({ x: p.skull.x + x, y: p.skull.y + y }) === wear.band) { wrong.push(`${n} ${pose}: band off his head`); x = y = 20; }
+      const aside = arm => ({ ...arm, elbow: { x: arm.top.x - 30, y: arm.top.y }, hand: { x: arm.top.x - 50, y: arm.top.y } });
+      flyerPose = () => ({ ...p, near: aside(p.near) }); const bare = look(); flyerPose = real; // his near arm out of the way
+      const thighs = [p.nearLeg, p.farLeg].map(l => towards(l.top, l.knee, 0.6)), knees = towards(p.nearLeg.knee, p.farLeg.knee, 0.5);
+      if (n === 1) {
+        whole(bare, 'tunic, above', wear.shirt, offset(p.shoulder, 0, 11, p.lean), p.hip);
+        for (const thigh of thighs) whole(bare, 'tunic, below', wear.shirt, p.hip, thigh);
+        if (near(bare({ x: knees.x, y: knees.y + 3 }), wear.shirt)) wrong.push(`${pose}: tunic over the knees`);
+      } else whole(bare, 'lungi', wear.lungi, offset(p.hip, -2, -1, p.lean), thighs[0]);
+    }
+    resize();
+    return wrong;
+  });
+  assert.deepStrictEqual(seams, [], 'clothes in whole pieces');
   // A new outfit rings the flyer, not the kite; reduced motion keeps to the words.
   const where = () => goals.evaluate(() => {
     reset(); state = 'play'; best = 149; score = 153; keepBest(); unlocked.left -= 0.3;
@@ -2388,51 +2420,6 @@ const assert = require('assert');
   assert(motion.back > motion.right, `the boss comes back from off screen: ${motion.back}`);
   assert.strictEqual(motion.ceiling, motion.top, 'at the ceiling');
   await jitter.close();
-
-  // TEMPORARY, goes with meter.js: the stutter meter is in the page made for the link and nowhere else.
-  const built = require('os').tmpdir() + '/kite-meter.html';
-  require('child_process').execFileSync(process.execPath, [__dirname + '/meter.js', built]);
-  const metered = await browser.newPage({ viewport: { width: 744, height: 1133 }, deviceScaleFactor: 2 });
-  metered.on('pageerror', e => errors.push(e.message));
-  await metered.addInitScript(() => { window.queue = []; window.requestAnimationFrame = f => queue.push(f); });
-  await metered.goto('file://' + __dirname + '/index.html');
-  assert.strictEqual(await metered.evaluate(() => !!document.getElementById('meter')), false, 'no meter in the game itself');
-  await metered.goto('file://' + built);
-  const read = await metered.evaluate(() => {
-    let at = 10000; const pump = ms => { at += ms; for (const f of queue.splice(0)) { kite.y = 300; kite.vy = 0; spawnIn = 1e9; f(at); } };
-    reset(); state = 'play'; best = 100; last = at; acc = DT / 2;
-    for (let i = 0; i < 120; i++) pump(1000 / 60);
-    pump(100);
-    for (let i = 0; i < 30; i++) pump(1000 / 60);
-    const text = document.getElementById('meter').innerText;
-    return { text, touches: getComputedStyle(document.getElementById('meter')).pointerEvents };
-  });
-  assert(/fps \d+/.test(read.text) && /worst 100 ms/.test(read.text), `frame times: ${read.text}`);
-  assert(/steps 5 s: 2\u00d71[345]\d 12\u00d71$/m.test(read.text), `steps in each frame: ${read.text}`); // 100 ms is 12 steps
-  assert(read.text.includes('canvas 1488x2266') && read.text.includes('2x, step 1 of 3'), `sharpness: ${read.text}`);
-  assert.strictEqual(read.touches, 'none', 'touches go through to the game');
-  // A frame that arrives late is counted, and told with what the work just before it had been doing.
-  const freeze = await metered.evaluate(() => {
-    let at = 100000; const pump = ms => { at += ms; for (const f of queue.splice(0)) f(at); };
-    const show = () => { for (let i = 0; i < 20; i++) { kite.y = 300; kite.vy = 0; held = false; pump(1000 / 60); } return document.getElementById('meter').innerText; };
-    reset(); state = 'play'; best = 100; spawnIn = 1e9; last = at; acc = DT / 2; judging = false;
-    const calmText = show();
-    audio = { state: 'running', createBufferSource: () => ({ connect() {}, start() {} }) };
-    // One frame in which my kite cuts a rival, another appears, a burst starts and a sound plays.
-    rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: 0, cut: false });
-    kite.y = 300; kite.vy = -100; held = true; spawnIn = 0; cracker = { x: 20, y: 100, age: CRACK_WARN };
-    const real = rivals[0]; pump(1000 / 60); spawnIn = 1e9;
-    const cut = real.cut; pump(50);
-    const after = show();
-    pump(5000); // another tab: not a freeze
-    return { calmText, cut, after, away: show() };
-  });
-  assert(/freezes \(over 40 ms\): 1$/m.test(freeze.calmText), `the earlier 100 ms frame: ${freeze.calmText}`);
-  assert(freeze.cut && /freezes \(over 40 ms\): 2$/m.test(freeze.after), `counted: ${freeze.after}`);
-  assert(/^last: 50 ms, \d+ s ago$/m.test(freeze.after) && /^ update [\d.]+ ms \u00b7 draw [\d.]+ ms$/m.test(freeze.after), `timed: ${freeze.after}`);
-  for (const what of ['cut', 'sound cut', 'spawn', 'burst']) assert(new RegExp(`^ after: (.*, )?${what}(,|$)`, 'm').test(freeze.after), `${what}: ${freeze.after}`);
-  assert(/freezes \(over 40 ms\): 2$/m.test(freeze.away), `a pause is not a freeze: ${freeze.away}`);
-  await metered.close();
 
   const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });
   await big.goto('file://' + __dirname + '/index.html');
