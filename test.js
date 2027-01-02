@@ -2247,6 +2247,38 @@ const assert = require('assert');
     await wide.close();
   }
 
+  // Wind blows across the whole screen: as thick beside the play as in it, each line keeping its
+  // height as it goes, and where it starts over is out of sight. A phone has the lines it always had.
+  for (const [width, height] of [[390, 844], [820, 1180], [1180, 820], [1920, 1080], [2560, 1080]]) {
+    const gusty = await browser.newPage({ viewport: { width, height } }), size = `${width}x${height}`;
+    gusty.on('pageerror', e => errors.push(e.message));
+    await gusty.goto('file://' + __dirname + '/index.html');
+    const wind = await gusty.evaluate(() => {
+      frame = () => {}; reset(); storm = 2; windTime = GUST_SECONDS / 2;
+      const real = [ctx.moveTo, ctx.lineTo], at = run => { // each line's two ends
+        const lines = []; streakRun = run;
+        ctx.moveTo = (x, y) => lines.push([x, x]); ctx.lineTo = x => { lines.at(-1)[1] = x; };
+        drawWind(); [ctx.moveTo, ctx.lineTo] = real; return lines;
+      };
+      const wide = view.right - view.left, thirds = [0, 0, 0], jumps = []; let was = at(0), gap = 0;
+      for (let run = 0; run > -1500; run -= 3) {
+        const now = at(run), middle = now.map(([a, b]) => (a + b) / 2);
+        for (const x of middle) { const t = Math.floor((x - view.left) / wide * 3); if (t >= 0 && t < 3) thirds[t]++; }
+        const seen = [view.left, ...middle.filter(x => x > view.left && x < view.right).sort((a, b) => a - b), view.right];
+        gap = Math.max(gap, ...seen.slice(1).map((x, i) => x - seen[i]));
+        now.forEach(([a, b], i) => { if (Math.abs(a - was[i][0]) > 20) jumps.push([was[i], now[i]].every(l => Math.max(...l) + 5 < view.left || Math.min(...l) - 5 > view.right)); });
+        was = now;
+      }
+      const old = [[30, 135], [210, 180], [120, 245], [300, 300], [60, 360], [240, 410]].map(([x]) => ((x - 50) % W + W) % W);
+      return { thirds, gap, lines: was.length, unseen: jumps.every(Boolean), jumps: jumps.length, phone: wide < W + 4 && at(-50).every(([a, b], i) => Math.abs((a + b) / 2 - old[i]) < 0.01), narrow: wide < W + 4 };
+    });
+    const shown = `${size}: ${JSON.stringify(wind)}`;
+    assert(Math.min(...wind.thirds) > 0.8 * Math.max(...wind.thirds), `wind is even across the screen, ${shown}`);
+    assert(wind.gap < 130 && wind.jumps > 0, `no empty stretch, ${shown}`);
+    assert(wind.narrow ? wind.phone && wind.lines === 6 : wind.unseen, `a phone as before, elsewhere no line vanishes in view, ${shown}`);
+    await gusty.close();
+  }
+
   // The foreground rooftop: low, dimmer than the flyer, reacting to cuts, still under reduced motion.
   for (const [width, height, friend] of [[390, 844, false], [820, 1180, true], [1180, 820, true], [800, 450, true]]) {
     const roof = await browser.newPage({ viewport: { width, height } }), size = `${width}x${height}`;
@@ -2587,6 +2619,64 @@ const assert = require('assert');
   await ear.waitForFunction(() => audio.state === 'suspended', null, { timeout: 3000 });
   await hide(false);
   await running(ear);
+
+  // Something took the sound away. The next press brings it back, in a new context if need be.
+  const audible = async why => { await running(ear); assert(await level(ear, 'cut') > 0.03, `heard again after ${why}`); };
+  const mark = () => ear.evaluate(() => { window.old = audio; });
+  const replaced = () => ear.evaluate(() => [audio !== old, old.state]);
+  await ear.evaluate(() => { frame = () => {}; reset(); });
+  await ear.mouse.click(200, 600); await running(ear); // takes care of the hiding just now
+  await mark(); await ear.mouse.click(200, 600);
+  assert.deepStrictEqual(await replaced(), [false, 'running'], 'nothing wrong: the same one stays');
+  await ear.evaluate(() => audio.close()); await ear.mouse.click(200, 600);
+  await audible('closing'); assert.deepStrictEqual(await replaced(), [true, 'closed'], 'closed: a new one');
+  await mark(); await hide(true); await ear.waitForFunction(() => audio.state === 'suspended'); await hide(false); await running(ear);
+  await ear.mouse.click(200, 600); await audible('another app'); assert.deepStrictEqual(await replaced(), [true, 'closed'], 'the old one is let go');
+  await mark(); await ear.setViewportSize({ width: 844, height: 390 }); await ear.waitForTimeout(100);
+  await ear.mouse.click(200, 300); await audible('turning'); assert((await replaced())[0], 'turned: a new one');
+  await ear.setViewportSize({ width: 390, height: 844 }); await ear.waitForTimeout(100);
+
+  // What only iOS does, with a stand-in for its audio: interrupted, a resume that never comes, and
+  // "running" with a clock that has stopped. The button is showing on throughout.
+  const ios = await desk.newPage();
+  ios.on('pageerror', e => errors.push(e.message));
+  await ios.addInitScript(() => {
+    window.made = []; window.stubborn = false; window.requestAnimationFrame = () => 0;
+    const node = () => ({ connect() {}, start() { window.played = (window.played || 0) + 1; }, gain: {} });
+    window.AudioContext = class {
+      constructor() { made.push(this); this.state = 'suspended'; }
+      get currentTime() { return window.stopped ?? performance.now() / 1000; }
+      go(state) { this.state = state; this.onstatechange?.(); }
+      resume() { if (this.state === 'closed') return Promise.reject(new Error('closed')); if (!stubborn) this.go('running'); return stubborn ? new Promise(() => {}) : Promise.resolve(); }
+      suspend() { this.go('suspended'); return Promise.resolve(); }
+      close() { this.go('closed'); return Promise.resolve(); }
+      createGain() { return node(); } createBufferSource() { return node(); }
+      createBuffer(n, length) { return { getChannelData: () => new Float32Array(length) }; }
+    };
+  });
+  await ios.goto('file://' + __dirname + '/index.html');
+  await ios.evaluate(() => {
+    localStorage.clear(); muted = false;
+    window.tapped = () => { for (const type of ['pointerdown', 'pointerup', 'touchend']) canvas.dispatchEvent(type[0] === 'p' ? new PointerEvent(type, { bubbles: true, pointerType: 'touch' }) : new Event(type, { bubbles: true })); state = 'ready'; held = false;
+      const was = window.played; play('cut'); return [made.length, made.filter(a => a.state !== 'closed').length, audio.state, window.played > was]; };
+    canvas.setPointerCapture = () => {};
+  });
+  const tapIos = (set = () => {}) => ios.evaluate(`(${set})(); tapped()`);
+  assert.deepStrictEqual(await tapIos(), [1, 1, 'running', true], 'first tap');
+  assert.deepStrictEqual(await tapIos(), [1, 1, 'running', true], 'playing on: left alone');
+  assert.deepStrictEqual(await tapIos(() => audio.go('interrupted')), [2, 1, 'running', true], 'interrupted, by a call or a recording');
+  assert.deepStrictEqual(await tapIos(() => { audio.go('interrupted'); audio.go('running'); }), [3, 1, 'running', true], 'interrupted and back by itself: not trusted');
+  await ios.evaluate(() => { window.stopped = performance.now() / 1000; }); await ios.waitForTimeout(700);
+  assert.deepStrictEqual(await tapIos(), [4, 1, 'running', true], 'says running, but its clock has stopped');
+  assert.deepStrictEqual(await tapIos(() => { delete window.stopped; dispatchEvent(new Event('blur')); }), [5, 1, 'running', true], 'control centre, where recording starts');
+  assert.deepStrictEqual(await tapIos(() => { audio.close(); }), [6, 1, 'running', true], 'closed');
+  assert.deepStrictEqual(await tapIos(() => { stubborn = true; audio.go('interrupted'); }), [7, 1, 'suspended', false], 'still in the call: no sound to be had');
+  assert.deepStrictEqual(await tapIos(), [7, 1, 'suspended', false], 'no pile of new ones while it lasts');
+  await ios.waitForTimeout(1100);
+  assert.deepStrictEqual(await tapIos(() => { stubborn = false; }), [8, 1, 'running', true], 'the call over, the next tap');
+  assert.strictEqual(await ios.evaluate(() => muteButton.getAttribute('aria-pressed')), 'false', 'the button still says on');
+  assert.deepStrictEqual(await ios.evaluate(() => { audio.go('interrupted'); return made.length; }), 8, 'never without a tap');
+  await ios.close();
 
   // Which sound, when.
   const heardNow = await ear.evaluate(() => {
