@@ -2347,6 +2347,48 @@ const assert = require('assert');
   }), 'less sharp, but the same size, words and all');
   await slow.close();
 
+  // A screen never times frames exactly, so a frame holds one physics step more or fewer than the
+  // last. What is drawn still moves evenly, in slow motion too, and the game runs at the same speed.
+  const jitter = await browser.newPage({ viewport: { width: 744, height: 1133 }, deviceScaleFactor: 2 });
+  jitter.on('pageerror', e => errors.push(e.message));
+  await jitter.addInitScript(() => { window.queue = []; window.requestAnimationFrame = f => queue.push(f); });
+  await jitter.goto('file://' + __dirname + '/index.html');
+  const motion = await jitter.evaluate(() => {
+    let at = 10000, seed = 5; const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const pump = ms => { at += ms; for (const f of queue.splice(0)) f(at); };
+    const seen = []; judging = false; coach = matchColour = drawLesson = () => {};
+    const real = draw; draw = () => { seen.push({ rival: rivals[0]?.x, boss: boss?.x, kite: kite.y }); real(); };
+    const run = (slow, frames) => {
+      reset(); state = 'play'; best = 100; spawnIn = 1e9; last = at; acc = 0; seen.length = 0;
+      lesson = slow ? { kind: 'blue', age: 0, slow: true } : null;
+      rivals.push({ x: 300, base: 300, y: 300, vy: 0, vx: 60, amp: 0, w: 2, t: 0, cut: false });
+      let time = 0, off = 0; const moves = [];
+      for (let i = 0; i < frames; i++) {
+        const now = (i + 1) * 1000 / 60 + (rand() - 0.5) * 2, ms = now - time; time = now; // up to 1 ms out
+        kite.y = 300; kite.vy = 0; pump(ms);
+        if (i > 1) moves.push((seen[i - 1].rival - seen[i].rival) / (60 * (slow ? SLOW : 1) * ms / 1000));
+      }
+      const steps = (300 - rivals[0].x) / (60 * DT); // the game itself, not the picture
+      return { least: Math.min(...moves), most: Math.max(...moves), steps, due: time / 1000 * (slow ? SLOW : 1) / DT };
+    };
+    const normal = run(false, 240), slow = run(true, 240);
+    // The boss that got past starts again from the right: never drawn part of the way there.
+    reset(); state = 'play'; spawnIn = 1e9; lesson = null; last = at; acc = DT / 2; seen.length = 0; score = bossNext;
+    boss = { phase: 'attack', x: BOSS_GONE + 65 * DT * 1.5, base: 200, y: 200, vx: 65, vy: 0, w: 2, t: 0, hearts: 3, max: 3, taken: 0, wait: 0, cut: false };
+    kite.y = 450; pump(1000 / 60); const back = seen[0].boss;
+    // Pressed against the ceiling with its time used up, my kite is drawn where its colour says.
+    reset(); state = 'play'; spawnIn = 1e9; held = true; last = at; acc = DT / 2; seen.length = 0; atTop = CEILING_GRACE; kite.y = TOP + 3; kite.vy = -MAX_V;
+    pump(1000 / 60); const ceiling = seen[0].kite;
+    return { normal, slow, back, ceiling, right: W, top: TOP };
+  });
+  for (const [name, run] of [['normal', motion.normal], ['slow motion', motion.slow]]) {
+    assert(run.least > 0.99 && run.most < 1.01, `${name}: even movement, frame by frame: ${run.least.toFixed(2)} to ${run.most.toFixed(2)} of what is due`);
+    assert(Math.abs(run.steps - run.due) < 1.01 && Math.abs(run.steps - Math.round(run.steps)) < 1e-6, `${name}: same speed, whole steps: ${run.steps} of ${run.due}`);
+  }
+  assert(motion.back > motion.right, `the boss comes back from off screen: ${motion.back}`);
+  assert.strictEqual(motion.ceiling, motion.top, 'at the ceiling');
+  await jitter.close();
+
   // TEMPORARY, goes with meter.js: the stutter meter is in the page made for the link and nowhere else.
   const built = require('os').tmpdir() + '/kite-meter.html';
   require('child_process').execFileSync(process.execPath, [__dirname + '/meter.js', built]);
@@ -2369,6 +2411,27 @@ const assert = require('assert');
   assert(/steps 5 s: 2\u00d71[345]\d 12\u00d71$/m.test(read.text), `steps in each frame: ${read.text}`); // 100 ms is 12 steps
   assert(read.text.includes('canvas 1488x2266') && read.text.includes('2x, step 1 of 3'), `sharpness: ${read.text}`);
   assert.strictEqual(read.touches, 'none', 'touches go through to the game');
+  // A frame that arrives late is counted, and told with what the work just before it had been doing.
+  const freeze = await metered.evaluate(() => {
+    let at = 100000; const pump = ms => { at += ms; for (const f of queue.splice(0)) f(at); };
+    const show = () => { for (let i = 0; i < 20; i++) { kite.y = 300; kite.vy = 0; held = false; pump(1000 / 60); } return document.getElementById('meter').innerText; };
+    reset(); state = 'play'; best = 100; spawnIn = 1e9; last = at; acc = DT / 2; judging = false;
+    const calmText = show();
+    audio = { state: 'running', createBufferSource: () => ({ connect() {}, start() {} }) };
+    // One frame in which my kite cuts a rival, another appears, a burst starts and a sound plays.
+    rivals.push({ x: 100, base: 300, y: 300, vy: 0, vx: 60, amp: 50, w: 2, t: 0, cut: false });
+    kite.y = 300; kite.vy = -100; held = true; spawnIn = 0; cracker = { x: 20, y: 100, age: CRACK_WARN };
+    const real = rivals[0]; pump(1000 / 60); spawnIn = 1e9;
+    const cut = real.cut; pump(50);
+    const after = show();
+    pump(5000); // another tab: not a freeze
+    return { calmText, cut, after, away: show() };
+  });
+  assert(/freezes \(over 40 ms\): 1$/m.test(freeze.calmText), `the earlier 100 ms frame: ${freeze.calmText}`);
+  assert(freeze.cut && /freezes \(over 40 ms\): 2$/m.test(freeze.after), `counted: ${freeze.after}`);
+  assert(/^last: 50 ms, \d+ s ago$/m.test(freeze.after) && /^ update [\d.]+ ms \u00b7 draw [\d.]+ ms$/m.test(freeze.after), `timed: ${freeze.after}`);
+  for (const what of ['cut', 'sound cut', 'spawn', 'burst']) assert(new RegExp(`^ after: (.*, )?${what}(,|$)`, 'm').test(freeze.after), `${what}: ${freeze.after}`);
+  assert(/freezes \(over 40 ms\): 2$/m.test(freeze.away), `a pause is not a freeze: ${freeze.away}`);
   await metered.close();
 
   const big = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2 });

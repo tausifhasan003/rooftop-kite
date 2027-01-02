@@ -2024,6 +2024,33 @@ function judge(seconds) {
   resize();
 }
 
+// The game moves in whole steps of DT, and a screen frame rarely holds a whole number of them: one
+// frame gets a step more or fewer than the next, and in slow motion some get none. So what moves is
+// drawn part of the way from where it was a step ago to where it is now. Only the picture.
+let before = [], blew = [0, 0]; // [object, name, value] and the wind's two, ahead of the latest step
+function remember() {
+  before = [];
+  const keep = (o, ...names) => { for (const name of names) if (o && name in o) before.push([o, name, o[name]]); };
+  keep(kite, 'x', 'y'); keep(boss, 'x', 'y'); keep(cracker, 'age');
+  for (const r of rivals) keep(r, 'x', 'y', 'spin');
+  for (const d of dropped) keep(d, 'age');
+  blew = [windTime, streakRun];
+}
+function drawBetween(part) { // part: of a step, 0 to 1
+  if (state !== 'play') return draw(); // the run ends exactly where it ended
+  const mix = (was, is) => Math.abs(is - was) < 20 ? was + (is - was) * part : is; // a jump is a new start
+  const real = before.map(([o, name, was]) => {
+    const is = o[name];
+    if (!(o === kite && name === 'y' && is === TOP)) o[name] = mix(was, is); // at the ceiling its colour changes
+    return is;
+  });
+  const wind = [windTime, streakRun];
+  windTime = mix(blew[0], windTime); streakRun = mix(blew[1], streakRun);
+  draw();
+  before.forEach(([o, name], i) => { o[name] = real[i]; });
+  [windTime, streakRun] = wind;
+}
+
 let last = performance.now(), acc = 0;
 function frame(now) {
   judge(Math.max(now - last, 0) / 1000);
@@ -2031,7 +2058,10 @@ function frame(now) {
   coach(dt);
   acc += dt * pace();
   last = now;
-  for (; acc >= DT; acc -= DT) if (state === 'play') step();
+  for (; acc >= DT; acc -= DT) if (state === 'play') {
+    if (acc < 2 * DT) remember(); // the last step of this frame
+    step();
+  }
   matchColour();
   keepBest();
   listen();
@@ -2053,7 +2083,7 @@ function frame(now) {
     skyAt += Math.max(-dt / FADE_SECONDS, Math.min(dt / FADE_SECONDS, skyFor(score) - skyAt));
     if (state === 'over') afterDeath(dt);
   }
-  draw();
+  drawBetween(acc / DT);
   requestAnimationFrame(frame);
 }
 
